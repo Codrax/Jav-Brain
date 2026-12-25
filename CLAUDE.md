@@ -27,7 +27,14 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 ```
 
 ## Decisions
-- One model call per utterance writes `{addressed, reasoning, intent, possible, say, actions, then}`, constrained
+- **Works in steps, like an agent** (owner's call: "think, run stuff, wait, query, run more, talk to itself, only
+  then talk, with occasional updates"). Each step is one model call; `then: continue` runs the step's actions
+  and feeds the results back ("Results: …") for another step, up to `maxSteps` (6). A continue step's `say` is a
+  progress update (OutputDirective kind `update`), the last step's is the `answer`. Failed actions come back as
+  FAILED: the model may try another way, and a failure never ends silently. Turn.steps holds every step (the
+  debug UI shows them in a collapsed "Thinking · n steps" panel). `then` comes before `say` so an early-spoken
+  say is already known to be an update or the answer.
+- One model call per step writes `{addressed, reasoning, intent, possible, then, say, actions}`, constrained
   by a GBNF grammar whose device/action names are the ones the proxy lists right now. Generation stops at
   `"addressed": false`. **Reason first, then answer** (owner's call): `reasoning` (12–300 chars) says what's
   asked, what the context says and which action fits or that none does. `possible: false` → the grammar only

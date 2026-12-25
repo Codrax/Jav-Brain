@@ -63,6 +63,8 @@ data class BrainConfig(
     val conversationGapMs: Long = 5 * 60_000,
     /** Rounds of "act, look at the results, decide again". */
     val maxActionRounds: Int = 2,
+    /** Think → act → read steps per request before it must answer. */
+    val maxSteps: Int = 6,
     /** Start deciding on the live text as soon as the user stops talking (the final transcript confirms it or restarts). */
     val speculative: Boolean = true,
 )

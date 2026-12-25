@@ -44,8 +44,22 @@ data class Decision(
     val possible: Boolean = true,
     val say: String = "",
     val actions: List<PlannedAction> = emptyList(),
-    /** listen | end | wait_results */
+    /** continue (run the actions, read the results, think again) | listen (done, owner may follow up) | end (owner closed) */
     val then: String = "listen",
+)
+
+/** One think → act step of a turn (the debug UI shows them in a collapsed "Thinking" panel). */
+@Serializable
+data class Step(
+    val n: Int,
+    val reasoning: String = "",
+    /** Said during this step: a progress update, or the answer on the last step. */
+    val say: String = "",
+    val actions: List<PlannedAction> = emptyList(),
+    val outcomes: List<ActionOutcome> = emptyList(),
+    val possible: Boolean = true,
+    val then: String = "listen",
+    val ms: Long = 0,
 )
 
 @Serializable
@@ -61,6 +75,8 @@ data class OutputDirective(
     val sessionId: String?,
     /** say | stop */
     val type: String = "say",
+    /** update (progress while working: "Checking your contacts for Alex.") | answer (the final word of a turn) */
+    val kind: String = "answer",
     val text: String = "",
     /** Cut off whatever is being said now. */
     val interrupt: Boolean = false,
@@ -79,6 +95,7 @@ data class Turn(
     val decision: Decision? = null,
     val outcomes: List<ActionOutcome> = emptyList(),
     val rounds: Int = 0,
+    val steps: List<Step> = emptyList(),
     val promptTokens: Int = 0,
     val promptMs: Long = 0,
     val genTokens: Int = 0,

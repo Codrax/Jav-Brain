@@ -29,9 +29,10 @@ the built-in voice) by more than half are its own voice and are ignored.
 ## Out: OutputDirective
 POSTed to `outputUrl` (the output module) if set, and kept for `GET /outputs`. The brain itself never speaks.
 ```json
-{"id":4,"sessionId":"4ac808dc50","type":"say","text":"Opening YouTube.","interrupt":false,"createdAt":1798211291500}
+{"id":4,"sessionId":"4ac808dc50","type":"say","kind":"answer","text":"Opening YouTube.","interrupt":false,"createdAt":1798211291500}
 ```
-`type`: `say` | `stop`. A `say` can come before the decision is complete: it is sent as soon as the model has
+`type`: `say` | `stop`. `kind`: `update` (progress while the brain works: "Checking your contacts for Alex.") |
+`answer` (the last word of a request). A `say` can come before the decision is complete: it is sent as soon as the model has
 written the `say` field (actions are still being generated).
 
 ## The decision (what the model writes, constrained by a grammar)

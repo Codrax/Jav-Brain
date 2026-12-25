@@ -1,0 +1,6 @@
+# Multi-step requests (agent loop): progress updates, then the answer.
+Jav, what's the battery on my phone? ## continue with info.get, then the % from the result
+Jav, what's Alex's number? ## contacts search, then the number (or none found)
+Jav, close Waterfox on my phone ## launch.close
+Jav, order me a pizza ## possible=false
+Is anything playing on my PC? ## from Devices now, one step

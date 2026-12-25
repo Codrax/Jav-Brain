@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -168,8 +169,7 @@ private fun TurnCard(t: Turn) {
                 Text(t.status, color = color, fontSize = 12.sp)
             }
             val d = t.decision
-            if (d != null && d.addressed && d.reasoning.isNotBlank())
-                Text("thinks: ${d.reasoning}" + if (!d.possible) "  (not possible)" else "", color = Color.Gray, fontSize = 12.sp, fontStyle = FontStyle.Italic)
+            ThinkingPanel(t)
             if (d != null && d.addressed) {
                 if (d.say.isNotBlank()) Text("Jav: ${d.say}", color = Ok, fontSize = 14.sp)
                 for (a in d.actions) Text("→ ${a.device}: ${a.action} ${a.args}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Color.LightGray)
@@ -249,3 +249,31 @@ private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
 private fun Field(v: String, set: (String) -> Unit, label: String, secret: Boolean = false) =
     OutlinedTextField(v, set, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
         visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
+
+/** The turn's steps, collapsed to one line until tapped: reasoning, progress updates, actions and their results. */
+@Composable
+private fun ThinkingPanel(t: Turn) {
+    val steps = t.steps.ifEmpty {
+        t.decision?.takeIf { it.addressed && it.reasoning.isNotBlank() }?.let { d ->
+            listOf(jav.brain.Step(1, d.reasoning, d.say, d.actions, t.outcomes, d.possible, d.then))
+        } ?: emptyList()
+    }
+    if (steps.isEmpty()) return
+    var open by remember(t.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+        .background(Color(0xFF1B1D23)).clickable { open = !open }.padding(horizontal = 8.dp, vertical = 5.dp)) {
+        val working = t.status.startsWith("step") || t.status == "thinking" || t.status == "acting"
+        Text((if (open) "▾ " else "▸ ") + "Thinking · ${steps.size} step${if (steps.size == 1) "" else "s"}" + if (working) " …" else "",
+            fontSize = 12.sp, color = Color(0xFF9AA4B5))
+        if (open) for (st in steps) {
+            Spacer(Modifier.height(4.dp))
+            Text("${st.n}. ${st.reasoning}" + if (!st.possible) "  (not possible)" else "", fontSize = 12.sp, color = Color.LightGray, fontStyle = FontStyle.Italic)
+            if (st.say.isNotBlank()) Text("   " + (if (st.then == "continue") "update: " else "answer: ") + st.say, fontSize = 12.sp, color = Ok)
+            for ((i, a) in st.actions.withIndex()) {
+                val o = st.outcomes.getOrNull(i)
+                Text("   → ${a.device}: ${a.action} ${a.args}" + when { o == null -> ""; o.ok -> "  ✓"; else -> "  ✗ ${o.error}" },
+                    fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = if (o != null && !o.ok) Bad else Color.Gray)
+            }
+        }
+    }
+}

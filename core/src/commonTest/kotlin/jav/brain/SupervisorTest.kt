@@ -189,7 +189,7 @@ class FailureIsSaidTest {
                 ActionOutcome("", action, false, error = "no app called \"whatsap\" on this phone")
         }
         val llm = FakeLlm { p ->
-            if (p.messages.last().content.startsWith("Results:")) """{"addressed":true,"say":"I couldn't open it: there's no app with that name.","actions":[{"device":"Phone","action":"launch.app","args":{"name":"x"}}],"then":"listen"}"""
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed":true,"say":"I couldn't open it: there's no app with that name.","actions":[],"then":"listen"}"""
             else """{"addressed":true,"say":"Opening WhatsApp.","actions":[{"device":"Phone","action":"launch.app","args":{"name":"whatsap"}}],"then":"listen"}"""
         }
         val b = Supervisor(BrainConfig(), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
@@ -198,7 +198,8 @@ class FailureIsSaidTest {
         b.onEvent(BrainEvent("transcript", "s", text = "Jav, open WhatsApp on my phone"))
         withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
         assertEquals(listOf("Opening WhatsApp.", "I couldn't open it: there's no app with that name."), said)
-        assertEquals(1, b.turns.value.first().outcomes.size, "no retry after the failure")
+        assertEquals(1, b.turns.value.first().outcomes.size)
+        assertEquals(2, b.turns.value.first().steps.size)
         assertTrue(llm.prompts.last().messages.last().content.contains("FAILED: no app called"))
     }
 
@@ -229,6 +230,52 @@ class ReasonedDecisionTest {
 
     @Test fun grammarHasNoActionsWhenImpossible() {
         val g = PromptBuilder.grammar(listOf(DeviceInfo("p", "Phone", "android", true, listOf("launch"), listOf("launch.app"))))
-        assertTrue(g.contains("cannot ::= \"\\\"possible\\\":\" ws \"false\" \",\" ws \"\\\"say\\\":\" ws string \",\" ws \"\\\"actions\\\":\" ws \"[\" ws \"]\""), g)
+        val cannot = g.lines().first { it.startsWith("cannot ::=") }
+        assertTrue(cannot.contains("\"false\"") && cannot.trimEnd().endsWith("ws \"[\" ws \"]\"") && cannot.contains("final"), cannot)
+    }
+}
+
+class StepLoopTest {
+    @Test fun thinksActsReadsAndUpdates() = runBlocking {
+        val gw = object : DeviceGateway {
+            val calls = mutableListOf<String>()
+            override suspend fun devices() = listOf(DeviceInfo("p", "Phone", "android", true, listOf("android-contacts", "android-call"),
+                listOf("android-contacts.search", "android-call.dial")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+                calls += "$action $args"
+                return if (action == "android-contacts.search") ActionOutcome("", action, true, BrainJson.parseToJsonElement(
+                    """{"contacts":[{"name":"Alex Pop","number":"0723 111 222"}]}""") as JsonObject)
+                else ActionOutcome("", action, true, BrainJson.parseToJsonElement("""{"calling":"Alex Pop"}""") as JsonObject)
+            }
+        }
+        val llm = FakeLlm { p ->
+            val last = p.messages.last().content
+            when {
+                last.contains("calling") -> """{"addressed":true,"reasoning":"The call started.","intent":"call Alex","possible":true,"then":"listen","say":"Calling Alex now.","actions":[]}"""
+                last.startsWith("Results:") -> """{"addressed":true,"reasoning":"Found Alex Pop, 0723 111 222.","intent":"call Alex","possible":true,"then":"continue","say":"Found him: Alex Pop.","actions":[{"device":"Phone","action":"android-call.dial","args":{"to":"0723 111 222"}}]}"""
+                else -> """{"addressed":true,"reasoning":"Need Alex's number first.","intent":"call Alex","possible":true,"then":"continue","say":"Checking your contacts for Alex.","actions":[{"device":"Phone","action":"android-contacts.search","args":{"query":"Alex"}}]}"""
+            }
+        }
+        val out = mutableListOf<OutputDirective>()
+        val b = Supervisor(BrainConfig(), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) { out += d } }, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, call Alex"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(listOf("Checking your contacts for Alex." to "update", "Found him: Alex Pop." to "update", "Calling Alex now." to "answer"),
+            out.map { it.text to it.kind })
+        assertEquals(listOf("android-contacts.search", "android-call.dial"), gw.calls.map { it.substringBefore(' ') })
+        assertEquals(3, b.turns.value.first().steps.size)
+    }
+
+    @Test fun stepCapStops() = runBlocking {
+        val gw = FakeGateway(); val out = FakeOutput()
+        val llm = FakeLlm { """{"addressed":true,"reasoning":"Again.","intent":"loop","possible":true,"then":"continue","say":"","actions":[{"device":"PC","action":"info.get","args":{}}]}""" }
+        val b = Supervisor(BrainConfig(maxSteps = 3), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, loop forever"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(3, gw.calls.size)
+        assertTrue(out.said.last().startsWith("Sorry"))
     }
 }

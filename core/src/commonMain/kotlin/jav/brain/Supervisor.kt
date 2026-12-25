@@ -188,7 +188,7 @@ class Supervisor(
 
         // Say it while the actions are still being generated, but only for words that are final.
         var saidEarly: String? = null
-        val early: (String) -> Unit = { s -> saidEarly = s; scope.launch { say(u.sessionId, s) } }
+        val early: (String, String) -> Unit = { s, kind -> saidEarly = s; scope.launch { say(u.sessionId, s, kind) } }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
         var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord)
         if (u.source == "live") {
@@ -226,49 +226,62 @@ class Supervisor(
             return
         }
 
-        // Addressed: remember the exchange, speak, act, maybe look at results and decide again.
+        // Addressed: work in steps. Each step: say (a progress update, or the answer on the last step), run its
+        // actions, and if it said "continue", read the results and think again; up to maxSteps.
         addHistory(attempt.sent ?: Msg("user", "Transcript: \"$text\""), Msg("assistant", compact(d)))
         val outcomes = mutableListOf<ActionOutcome>()
-        var rounds = 1
+        val steps = mutableListOf<Step>()
         var raw = attempt.raw
         var totals = attempt
+        var stepStart = t0
+        var anyFailed = false
         while (true) {
-            if (d.say.isNotBlank() && d.say.trim() != saidEarly?.trim()) say(u.sessionId, d.say)
+            val n = steps.size + 1
+            val last = d.then != "continue"
+            if (d.say.isNotBlank() && d.say.trim() != saidEarly?.trim()) say(u.sessionId, d.say, if (last) "answer" else "update")
             saidEarly = null
+            var results = emptyList<ActionOutcome>()
             if (d.actions.isNotEmpty()) {
                 _state.value = "acting"
-                update(turnId) { it.copy(status = "acting", decision = d) }
-                val results = d.actions.map { act(it) }
+                update(turnId) { it.copy(status = "step $n: acting", decision = d, steps = steps + Step(n, d.reasoning, d.say, d.actions, possible = d.possible, then = d.then)) }
+                results = d.actions.map { act(it) }
                 outcomes += results
-                val failed = results.filter { !it.ok }
-                // A failure is always reported (one more short round); results are read back when asked for.
-                val more = failed.isNotEmpty() || (d.then == "wait_results" && rounds < config.maxActionRounds)
-                if (more && rounds <= config.maxActionRounds) {
-                    rounds++
-                    _state.value = "thinking"
-                    val res = Msg("user", "Results: " + results.joinToString("; ") { r ->
-                        "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data).take(700) else "FAILED: ${r.error}"
-                    } + if (failed.isNotEmpty()) "\nSomething failed. Tell the owner in one short sentence what didn't work and why, in plain words. Don't try again." else "\nNow answer out loud.")
-                    val next = decide(null, listOf(res), early)
-                    raw += "\n" + next.raw
-                    totals = totals.plus(next)
-                    val nd = next.decision?.takeIf { failed.isEmpty() || it.say.isNotBlank() }
-                    if (nd == null) {
-                        if (failed.isNotEmpty()) say(u.sessionId, "Sorry, that didn't work: ${failed.first().error ?: "the device refused"}.")
-                        break
-                    }
-                    addHistory(res, Msg("assistant", compact(nd)))
-                    // After a failure: no retries from the model, just the explanation.
-                    d = guard(nd.copy(addressed = true, actions = if (failed.isEmpty()) nd.actions else emptyList()), afterResults = true)
-                    continue
-                } else if (failed.isNotEmpty()) {
-                    say(u.sessionId, "Sorry, that didn't work: ${failed.first().error ?: "the device refused"}.")
-                }
             }
-            break
+            steps += Step(n, d.reasoning, d.say, d.actions, results, d.possible, d.then, clock() - stepStart)
+            val failed = results.filter { !it.ok }
+            anyFailed = anyFailed || failed.isNotEmpty()
+            // Another step if the model asked for one, or something failed and it hasn't explained it yet.
+            val again = d.then == "continue" || failed.isNotEmpty()
+            if (!again) break
+            if (n >= config.maxSteps) {
+                say(u.sessionId, if (anyFailed) "Sorry, I couldn't get that done." else "Sorry, that's taking too many steps. Let's try it another way.")
+                break
+            }
+            _state.value = "thinking"
+            update(turnId) { it.copy(status = "step ${n + 1}: thinking", steps = steps.toList()) }
+            stepStart = clock()
+            val res = Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
+                "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data).take(700) else "FAILED: ${r.error}"
+            }) + when {
+                failed.isNotEmpty() -> "\nSomething failed. Try another way if there is one, else tell the owner in one short sentence what didn't work and why."
+                else -> "\nNext step, or the final answer."
+            })
+            val next = decide(null, listOf(res), early)
+            raw += "\n" + next.raw
+            totals = totals.plus(next)
+            val nd = next.decision
+            if (nd == null) {
+                say(u.sessionId, if (failed.isNotEmpty()) "Sorry, that didn't work: ${failed.first().error ?: "the device refused"}." else "Sorry, I lost my train of thought.")
+                break
+            }
+            addHistory(res, Msg("assistant", compact(nd)))
+            d = guard(nd.copy(addressed = true), afterResults = true)
         }
+        // A failure must never end silently.
+        if (anyFailed && steps.last().say.isBlank()) say(u.sessionId, "Sorry, that didn't work: ${outcomes.last { !it.ok }.error ?: "the device refused"}.")
         update(turnId) {
-            it.copy(status = "done", decision = d, outcomes = outcomes, rounds = rounds, raw = raw, totalMs = clock() - t0).let { t -> applyStats(t, totals) }
+            it.copy(status = "done", decision = d, outcomes = outcomes, rounds = steps.size, steps = steps.toList(), raw = raw, totalMs = clock() - t0)
+                .let { t -> applyStats(t, totals) }
         }
         _state.value = "idle"
         // The model says "end" far too often (after any finished command), which cut the owner off: only the
@@ -288,7 +301,7 @@ class Supervisor(
     }
 
     /** One model call. [text] = new transcript (or null when [extra] carries action results). */
-    private suspend fun decide(text: String?, extra: List<Msg>, earlySay: ((String) -> Unit)? = null, wakeWord: Boolean = false): Attempt {
+    private suspend fun decide(text: String?, extra: List<Msg>, earlySay: ((String, String) -> Unit)? = null, wakeWord: Boolean = false): Attempt {
         refreshDevices(force = false)
         val k = knowledge.current()
         knowledgeInfo = knowledge.description
@@ -304,7 +317,10 @@ class Supervisor(
         val grammar = PromptBuilder.grammar(devices)
         var said = false
         val r = llm.complete(prompt, grammar, config.model.maxTokens, config.model.temperature) { partial ->
-            if (earlySay != null && !said) DecisionParser.earlySay(partial)?.let { said = true; if (it.isNotBlank()) earlySay(it) }
+            if (earlySay != null && !said) DecisionParser.earlySay(partial)?.let {
+                said = true
+                if (it.isNotBlank()) earlySay(it, if (DecisionParser.earlyThen(partial) == "continue") "update" else "answer")
+            }
             !(text != null && DecisionParser.earlyNotAddressed(partial))
         }
         if (r.error != null) { log(LogLevel.ERROR, "model: ${r.error}"); return Attempt(null, r.text, r, r.error, sent) }
@@ -338,11 +354,11 @@ class Supervisor(
         return synchronized(wakes) { wakes.any { it in (from - 500)..(to + 1_500) } }
     }
 
-    private suspend fun say(sessionId: String?, text: String) {
+    private suspend fun say(sessionId: String?, text: String, kind: String = "answer") {
         lastSpokeAt = clock()
-        val d = OutputDirective(nextOutputId++, sessionId, "say", text.trim(), interrupt = false, createdAt = clock())
+        val d = OutputDirective(nextOutputId++, sessionId, "say", kind, text.trim(), interrupt = false, createdAt = clock())
         _outputs.update { (listOf(d) + it).take(100) }
-        log(LogLevel.INFO, "SAY \"${d.text}\"")
+        log(LogLevel.INFO, (if (kind == "update") "UPDATE" else "SAY") + " \"${d.text}\"")
         output.emit(d)
     }
 
@@ -415,7 +431,7 @@ class Supervisor(
         // Not possible = no actions, whatever the model wrote (online models have no grammar), and a plain reason.
         if (d.addressed && !d.possible) {
             if (d.actions.isNotEmpty()) log(LogLevel.WARN, "model said impossible but planned actions: dropped")
-            d = d.copy(actions = emptyList(), then = if (d.then == "wait_results") "listen" else d.then,
+            d = d.copy(actions = emptyList(), then = if (d.then == "continue") "listen" else d.then,
                 say = d.say.ifBlank { "I can't do that: none of your devices can ${d.intent.ifBlank { "do it" }}." })
             log(LogLevel.INFO, "not possible: ${d.intent.ifBlank { "?" }}")
             return d
@@ -429,7 +445,7 @@ class Supervisor(
         }
         if (!d.addressed || d.actions.isNotEmpty()) return d
         var out = d
-        if (d.then == "wait_results") out = out.copy(then = "listen")
+        if (d.then == "continue" && d.actions.isEmpty() && afterResults.not()) out = out
         if (!afterResults && CLAIM.containsMatchIn(d.say)) {
             log(LogLevel.WARN, "model claimed \"${d.say}\" without an action: replaced")
             out = out.copy(say = "I can't do that right now: none of your devices offers it, or it's switched off.", then = "end")
