@@ -41,14 +41,24 @@ class CapClient(
     @Volatile private var tokenExpires = 0L
     val base = url.trimEnd('/')
 
+    /** After a refused login, don't try again for a while: the proxy locks logins after 5 failures. */
+    @Volatile private var loginRefusedUntil = 0L
+    @Volatile private var loginRefusal = ""
+
     private suspend fun auth(): String {
         token?.let { if (System.currentTimeMillis() < tokenExpires - 60_000) return it }
+        if (password.isEmpty()) error("no proxy password set (Settings → proxy password)")
+        if (System.currentTimeMillis() < loginRefusedUntil) error(loginRefusal)
         val res = http.post("$base/auth/login") {
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject { put("password", JsonPrimitive(password)) }.toString())
         }
         val body = BrainJson.parseToJsonElement(res.bodyAsText()).jsonObject
-        if (res.status != HttpStatusCode.OK) error("proxy login: ${body["error"]?.jsonPrimitive?.content ?: res.status}")
+        if (res.status != HttpStatusCode.OK) {
+            loginRefusal = "proxy login: ${body["error"]?.jsonPrimitive?.content ?: res.status} (not retrying for 5 min, or until the config changes)"
+            loginRefusedUntil = System.currentTimeMillis() + 5 * 60_000
+            error(loginRefusal)
+        }
         token = body["token"]!!.jsonPrimitive.content
         tokenExpires = body["expiresAt"]?.jsonPrimitive?.longOrNull ?: (System.currentTimeMillis() + 3_600_000)
         return token!!

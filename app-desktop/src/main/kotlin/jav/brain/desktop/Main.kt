@@ -104,14 +104,16 @@ fun main(args: Array<String>) {
     }
 
     lateinit var brain: Supervisor
-    val cap = if (config.capUrl.isNotBlank()) CapClient(config.capUrl, config.capPassword, config.capFingerprint) { fp ->
+    fun newCap(c: BrainConfig) = if (c.capUrl.isNotBlank()) CapClient(c.capUrl, c.capPassword, c.capFingerprint) { fp ->
         brain.log(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run. Pin it: \"capFingerprint\": \"$fp\"")
     } else null
+    // Replaced when Settings → Apply changes the proxy (no restart needed for that).
+    var cap = newCap(config)
     val dry = "bench" in opts || "fake-devices" in opts
-    val gateway: DeviceGateway? = if (dry) DryGateway(if ("fake-devices" in opts) null else cap) else cap
+    val gateway: () -> DeviceGateway? = { if (dry) DryGateway(if ("fake-devices" in opts) null else cap) else cap }
     val cacheFile = File(configFile.absoluteFile.parentFile, "brain-knowledge.json")
     val fallback = DefaultKnowledge.of(config)
-    val knowledge = if (cap != null && config.knowledgeSync) ProxyKnowledge(
+    val knowledge = if (config.knowledgeSync) ProxyKnowledge(
         { cap }, config.knowledgeTimeoutMs,
         runCatching { BrainJson.decodeFromString(Knowledge.serializer(), cacheFile.readText()).copy(source = "cache") }.getOrNull(),
         fallback, { k -> runCatching { cacheFile.writeText(BrainJson.encodeToString(Knowledge.serializer(), k)) } },
@@ -124,7 +126,7 @@ fun main(args: Array<String>) {
     val output = MultiOutput(sinks) { brain.log(LogLevel.WARN, it) }
 
     val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
-    brain = Supervisor(config, llm, { gateway }, knowledge, { session }, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) })
+    brain = Supervisor(config, llm, gateway, knowledge, { session }, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) })
     startup.forEach { brain.log(LogLevel.DEBUG, it) }
     if (!llm.ready) brain.log(LogLevel.ERROR, "model not ready: ${llm.name}")
     brain.start()
@@ -188,7 +190,16 @@ fun main(args: Array<String>) {
             Window(onCloseRequest = ::exitApplication, title = "Jav · brain · debug", state = rememberWindowState(width = 820.dp, height = 1000.dp)) {
                 BrainDebugScreen(brain, onConfigChange = { c ->
                     configFile.writeText(BrainJson.encodeToString(BrainConfig.serializer(), c))
-                    brain.log(LogLevel.WARN, "saved ${configFile.absolutePath}: restart the brain to apply")
+                    val old = brain.config
+                    // The proxy and the prompt settings apply now; the model and ports need a restart.
+                    if (c.capUrl != old.capUrl || c.capPassword != old.capPassword || c.capFingerprint != old.capFingerprint) {
+                        cap?.close(); cap = newCap(c)
+                    }
+                    brain.config = c
+                    CoroutineScope(Dispatchers.Default).launch { brain.refreshDevices(force = true) }
+                    val restart = c.model != old.model || c.listenPort != old.listenPort || c.listenHost != old.listenHost
+                    brain.log(if (restart) LogLevel.WARN else LogLevel.INFO,
+                        "saved ${configFile.absolutePath}" + if (restart) ": restart the brain for the model / port change" else ": applied")
                 })
             }
         }
