@@ -82,7 +82,9 @@ class Supervisor(
     private var devicesAt = 0L
     private var loop: Job? = null
 
-    private class Utterance(val sessionId: String?, val text: String, val source: String, val audioStart: Long?, val audioEnd: Long?) {
+    private class Utterance(val sessionId: String?, val text: String, val source: String, val audioStart: Long?, val audioEnd: Long?,
+                            /** The device it was said on (VA's deviceId), or "" for this brain's own device. */
+                            val deviceId: String = "") {
         /** Final text from the transcript (speculative utterances only). */
         val final = CompletableDeferred<String?>()
         @Volatile var turnId = 0L
@@ -114,7 +116,7 @@ class Supervisor(
 
     /** Text typed in the debug UI / POST /brain/input: treated like a final transcript, always addressed to Jav. */
     fun input(text: String) {
-        inbox.trySend(Utterance(sessionId, text.trim(), "manual", null, null).also { it.final.complete(null) })
+        inbox.trySend(Utterance(sessionId, text.trim(), "manual", null, null, config.deviceId).also { it.final.complete(null) })
     }
 
     private fun onSession(e: BrainEvent) {
@@ -131,7 +133,7 @@ class Supervisor(
             "speech_end" -> {
                 val l = _live.value
                 if (config.speculative && l != null && l.sessionId == e.sessionId && !l.text.isNullOrBlank() && pending == null) {
-                    val u = Utterance(e.sessionId, l.text.trim(), "live", l.audioStart, l.audioEnd)
+                    val u = Utterance(e.sessionId, l.text.trim(), "live", l.audioStart, l.audioEnd, l.deviceId.ifBlank { e.deviceId })
                     pending = u
                     inbox.trySend(u)
                 }
@@ -155,7 +157,7 @@ class Supervisor(
             return
         }
         if (text.isEmpty()) return
-        inbox.trySend(Utterance(e.sessionId, text, "transcript", e.audioStart, e.audioEnd).also { it.final.complete(null) })
+        inbox.trySend(Utterance(e.sessionId, text, "transcript", e.audioStart, e.audioEnd, e.deviceId).also { it.final.complete(null) })
     }
 
     /** Called by the output when Jav spoke from [start] to [end]: audio overlapping that is its own voice. */
@@ -190,7 +192,7 @@ class Supervisor(
         var saidEarly: String? = null
         val early: (String, String) -> Unit = { s, kind -> saidEarly = s; scope.launch { say(u.sessionId, s, kind) } }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
-        var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord)
+        var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord, u.deviceId)
         if (u.source == "live") {
             update(turnId) { it.copy(status = "waiting for transcript", decision = attempt.decision, raw = attempt.raw) }
             _state.value = "waiting"
@@ -204,7 +206,7 @@ class Supervisor(
                     text = final
                     update(turnId) { it.copy(input = final, source = "live → transcript") }
                     _state.value = "thinking"
-                    attempt = decide(text, emptyList(), early, wakeWord)
+                    attempt = decide(text, emptyList(), early, wakeWord, u.deviceId)
                 }
             }
         }
@@ -301,14 +303,15 @@ class Supervisor(
     }
 
     /** One model call. [text] = new transcript (or null when [extra] carries action results). */
-    private suspend fun decide(text: String?, extra: List<Msg>, earlySay: ((String, String) -> Unit)? = null, wakeWord: Boolean = false): Attempt {
+    private suspend fun decide(text: String?, extra: List<Msg>, earlySay: ((String, String) -> Unit)? = null, wakeWord: Boolean = false,
+                               heardOn: String = ""): Attempt {
         refreshDevices(force = false)
         val k = knowledge.current()
         knowledgeInfo = knowledge.description
         val devices = _devices.value
         val messages = ArrayList<Msg>(history)
         val sent = text?.let {
-            val ctx = PromptBuilder.context(nowText(), lastSpokeAt.takeIf { t -> t > 0 }?.let { t -> clock() - t }, deviceContext(maxAgeMs = 5_000), wakeWord)
+            val ctx = PromptBuilder.context(nowText(), lastSpokeAt.takeIf { t -> t > 0 }?.let { t -> clock() - t }, deviceContext(maxAgeMs = 5_000), wakeWord, talkingOn(heardOn))
             Msg("user", "$ctx\nTranscript: \"$it\"")
         }
         if (sent != null) messages += sent
@@ -376,6 +379,18 @@ class Supervisor(
         } catch (e: Exception) {
             log(LogLevel.WARN, "proxy: ${e.message}")
         }
+    }
+
+    /**
+     * The proxy device the owner is talking on: voice activation's deviceId ("samsung SM-S911B", "codrut-desktop")
+     * matched against the devices' names, hardware names and uuids. "" = this brain's own device.
+     */
+    private fun talkingOn(deviceId: String): String? {
+        val id = deviceId.ifBlank { config.deviceId }.trim()
+        if (id.isEmpty()) return null
+        val d = _devices.value.firstOrNull { it.name.equals(id, true) || it.model.equals(id, true) || it.uuid.equals(id, true) }
+            ?: return null
+        return "${d.name} (${d.kind})"
     }
 
     private var ctxText: String? = null

@@ -151,7 +151,11 @@ fun main(args: Array<String>) {
             val lines = File(path).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
             for ((i, line) in lines.withIndex()) {
                 // Bench inputs are transcripts, not typed text: go through the transcript path (addressing is decided).
-                brain.onEvent(jav.brain.BrainEvent("transcript", "bench", text = line.substringBefore(" ## ").trim()))
+                // "@samsung SM-S911B: open WhatsApp" = said on that device.
+                val said = line.substringBefore(" ## ").trim()
+                val on = Regex("^@([^:]+):\\s*(.*)$").find(said)
+                brain.onEvent(jav.brain.BrainEvent("transcript", "bench", deviceId = on?.groupValues?.get(1)?.trim() ?: "",
+                    text = on?.groupValues?.get(2) ?: said))
                 waitTurns(brain, i + 2)
                 val t = brain.turns.value.first()
                 println(buildJsonObject {

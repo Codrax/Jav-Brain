@@ -66,7 +66,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - Claims without actions ("Calling…", "Checking…", "I'll try again") are replaced in code (Supervisor.guard).
 - The model never sees shell, file write/delete, package or service changes (ActionHints.hidden): a 4B
   improvised `process.run "dial …"`. Clients calling the proxy directly still can.
-- Per-turn context: "The wake word was heard in this" when a VA wake event falls inside the utterance's audio
+- Per-turn context: "The owner is talking to you on <device>": VA's deviceId on the event ("samsung SM-S911B",
+  "codrut-desktop"; typed input = this brain's deviceId) matched to a proxy device by name, hardware name or uuid.
+  Rule: the named device, else the one they're talking on (examples name their device so they don't teach a
+  default). `bench/device.txt` uses "@device: …" lines. "The wake word was heard in this" when a VA wake event falls inside the utterance's audio
   (the name is often garbled: JV, Jeff, Javi), time, "you last spoke N s ago" (follow-ups without the name count), and "Devices now"
   (online + what's playing via media.info, fetched in parallel at wake, cached 5 s).
 - Proxy certificate: pin `capFingerprint`; empty = trust the first one seen this run (logged with the value to pin).

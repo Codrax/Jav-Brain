@@ -1,0 +1,6 @@
+# Which device: the one named, else the one the owner is talking on ("@device:" = said on that device).
+@samsung SM-S911B: Jav, open WhatsApp ## phone
+@codrut-desktop: Jav, open Kate ## PC
+@samsung SM-S911B: Jav, close Waterfox ## phone
+@samsung SM-S911B: Jav, open Kate on my PC ## PC (named)
+@codrut-desktop: Jav, what's the battery here? ## PC (no battery: says so)

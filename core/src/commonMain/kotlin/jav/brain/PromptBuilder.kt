@@ -22,6 +22,7 @@ object PromptBuilder {
         appendLine("- If you spoke less than a minute ago (see \"you last spoke\"), a reply or follow-up is meant for you even without your name.")
         appendLine("- Questions about the world (\"what is Google?\", \"how far is the moon?\"): answer from your own knowledge in one or two spoken sentences. Only say you don't know if you really don't.")
         appendLine("- \"Devices now\" (with each transcript) says what each device is playing: answer from it.")
+        appendLine("- Which device: the one the owner names (\"on my PC\", \"on the phone\"). If they don't name one, or say \"here\" / \"this phone\", use the device they're talking to you on.")
         appendLine("- say: what to say out loud. Spoken style: short, plain words, no lists, no markdown, no emojis. Empty if nothing needs saying.")
         appendLine("- actions: things to do on a device, only from the list below: {\"device\": name, \"action\": name, \"args\": {…}}. If the request needs a device and it's possible, include the action; don't just say you did it.")
         appendLine("- You work in steps, like a person: think, do something, look at the result, think again. then: \"continue\" to run this step's actions and get their results (\"Results: …\") for another step; \"listen\" when you're done (the owner may follow up); \"end\" only when the owner closes the conversation (thanks, that's all, bye, never mind). At most ${cfg.maxSteps} steps.")
@@ -54,7 +55,7 @@ object PromptBuilder {
             """{"addressed": true, "reasoning": "$reason", "intent": "$intent", "possible": $possible, "then": "$then", "say": "$say", "actions": [$actions]}"""
         val no = """{"addressed": false}"""
         ex("can you pass me the salt", no)
-        if (any != null) ex("Jav, open YouTube", yes("Wants YouTube open. browser.open on $any does that.", "open YouTube", "Opening YouTube.",
+        if (any != null) ex("Jav, open YouTube on ${if (any == pc) "my PC" else "my phone"}", yes("Wants YouTube open on $any. browser.open there does that.", "open YouTube", "Opening YouTube.",
             """{"device": "$any", "action": "browser.open", "args": {"url": "https://youtube.com"}}"""))
         else ex("Jav, open YouTube", yes("Wants YouTube open, but no device is connected.", "open YouTube", "I can't reach any of your devices right now.", possible = false))
         ex("Hey Jav, how are you?", yes("Just chatting.", "chat", "Doing great! What can I do for you?"))
@@ -69,11 +70,11 @@ object PromptBuilder {
                 """{"device": "${ph.name}", "action": "android-contacts.search", "args": {"query": "Ana"}}""", then = "continue"))
             appendLine("""Results: ${ph.name} android-contacts.search: contacts: [{name: Ana Pop, number: 0723 111 222}] → ${yes("One match: Ana Pop, 0723 111 222.", "Ana's number", "Ana Pop's number is 0723 111 222.")}""")
         }
-        if (any != null) ex("skip this song, Jav", yes("Wants the next song. media.key next on $any.", "next song", "",
+        if (any != null) ex("skip this song on the ${if (any == pc) "PC" else "phone"}, Jav", yes("Wants the next song on $any. media.key next there.", "next song", "",
             """{"device": "$any", "action": "media.key", "args": {"key": "next"}}"""))
         val closer = usable.firstOrNull { "launch.close" in it.actions }?.let { it.name to "launch.close" }
             ?: usable.firstOrNull { "window.close" in it.actions }?.let { it.name to "window.close" }
-        if (closer != null) ex("close Spotify, Jav", yes("Wants Spotify closed. ${closer.second} on ${closer.first} closes apps.", "close Spotify", "Closing Spotify.",
+        if (closer != null) ex("close Spotify (said on ${closer.first})", yes("Wants Spotify closed; no device named, so the one I'm talked to on: ${closer.first}. ${closer.second} closes apps.", "close Spotify", "Closing Spotify.",
             """{"device": "${closer.first}", "action": "${closer.second}", "args": {"${if (closer.second == "window.close") "match" else "name"}": "Spotify"}}"""))
         usable.firstOrNull { "android-call.dial" in it.actions }?.let { ph ->
             ex("Jav, call Alex", yes("Wants to call Alex. android-call.dial on ${ph.name} looks the name up in the contacts.", "call Alex", "Calling Alex.",
@@ -88,8 +89,9 @@ object PromptBuilder {
     }
 
     /** Per-turn context, kept in the conversation as sent (so it stays cached): time, when Jav last spoke, devices. */
-    fun context(now: String, lastSpokeAgoMs: Long?, devices: String?, wakeWord: Boolean = false): String = buildString {
+    fun context(now: String, lastSpokeAgoMs: Long?, devices: String?, wakeWord: Boolean = false, talkingOn: String? = null): String = buildString {
         append("Now: $now.")
+        if (talkingOn != null) append(" The owner is talking to you on $talkingOn.")
         // Voice activation heard the wake word in this audio: it's meant for Jav even if the name came out garbled.
         if (wakeWord) append(" The wake word was heard in this.")
         if (lastSpokeAgoMs != null && lastSpokeAgoMs < 10 * 60_000) append(" You last spoke ${ago(lastSpokeAgoMs)} ago.")
