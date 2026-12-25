@@ -109,7 +109,7 @@ fun BrainDebugScreen(
                                 Kv("api", "${c.listenHost}:${c.listenPort}")
                                 Kv("proxy", c.capUrl.ifBlank { "off" })
                                 Kv("VA", c.vaControlUrl.ifBlank { "off" })
-                                Kv("output", (c.outputUrl.ifBlank { "–" }) + if (c.speakLocally) " + system voice" else "")
+                                Kv("output", c.outputUrl.ifBlank { "none yet (replies are text only)" })
                                 Kv("realtime", if (c.speculative) "decide on live text, confirm with transcript" else "wait for transcript")
                                 Kv("history", "${c.historyTurns} turns, new conversation after ${c.conversationGapMs / 60_000} min")
                             }
@@ -208,7 +208,6 @@ private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
     var capPin by remember(c) { mutableStateOf(c.capFingerprint) }
     var va by remember(c) { mutableStateOf(c.vaControlUrl) }
     var out by remember(c) { mutableStateOf(c.outputUrl) }
-    var speak by remember(c) { mutableStateOf(c.speakLocally) }
     var spec by remember(c) { mutableStateOf(c.speculative) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -230,9 +229,6 @@ private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
             Field(va, { va = it }, "voice activation URL")
             Field(out, { out = it }, "output module URL (empty = none)")
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(speak, { speak = it }); Spacer(Modifier.width(8.dp)); Text("speak with the system voice", fontSize = 13.sp)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(spec, { spec = it }); Spacer(Modifier.width(8.dp)); Text("start deciding on live text", fontSize = 13.sp)
             }
             Button(onClick = {
@@ -240,7 +236,7 @@ private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
                     ownerName = owner.trim(),
                     model = c.model.copy(kind = if (local) "local" else "openai", path = path.trim(), url = url.trim(), name = name.trim(), apiKey = key.trim()),
                     capUrl = cap.trim(), capPassword = capPw, capFingerprint = capPin.trim(),
-                    vaControlUrl = va.trim(), outputUrl = out.trim(), speakLocally = speak, speculative = spec,
+                    vaControlUrl = va.trim(), outputUrl = out.trim(), speculative = spec,
                 ))
             }) { Text("Apply") }
         }

@@ -55,7 +55,6 @@ Jav brain: reads what the VPU hears, decides whether it was meant for Jav, acts 
   --say "<text>"         decide on one utterance, print the turn as JSON, exit (actions run!)
   --bench <file>         one transcript per line: decide on each (no actions run), JSON lines with timings
   --fake-devices         pretend a PC and a phone are connected (prompt testing without a proxy)
-  --no-speak             don't use the system voice
   --render-png <file>    after 6 s, render the debug UI offscreen to a PNG and exit
 """
 
@@ -93,7 +92,6 @@ fun main(args: Array<String>) {
     opts["cap"]?.let { config = config.copy(capUrl = it) }
     opts["cap-password"]?.let { config = config.copy(capPassword = it) }
     opts["cap-pin"]?.let { config = config.copy(capFingerprint = it) }
-    if ("no-speak" in opts || "bench" in opts || "say" in opts) config = config.copy(speakLocally = false)
 
     val modelDir = File(opts["models"] ?: "models")
     val startup = mutableListOf<String>()
@@ -123,7 +121,6 @@ fun main(args: Array<String>) {
 
     val sinks = mutableListOf<OutputSink>()
     if (config.outputUrl.isNotBlank()) sinks += HttpOutput(config.outputUrl)
-    if (config.speakLocally) sinks += DesktopSpeaker({ s, e -> brain.onSpoke(s, e) }, { brain.log(LogLevel.WARN, it) })
     val output = MultiOutput(sinks) { brain.log(LogLevel.WARN, it) }
 
     val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
@@ -204,7 +201,7 @@ private suspend fun waitTurns(brain: Supervisor, n: Int) = withTimeout(600_000) 
 }
 
 private fun parseArgs(args: Array<String>): Map<String, String> {
-    val flags = setOf("debug-ui", "help", "fake-devices", "no-speak")
+    val flags = setOf("debug-ui", "help", "fake-devices")
     val out = mutableMapOf<String, String>()
     var i = 0
     while (i < args.size) {

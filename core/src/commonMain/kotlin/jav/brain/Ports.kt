@@ -24,7 +24,7 @@ interface SessionControl {
     suspend fun end()
 }
 
-/** Where "say" directives go: the output module, the system TTS, the debug UI. */
+/** Where "say" directives go: the output module. */
 interface OutputSink {
     suspend fun emit(d: OutputDirective)
     /** Suspends until nothing is being said (or [timeoutMs]). */

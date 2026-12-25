@@ -44,7 +44,6 @@ object BrainHolder {
     private val _status = MutableStateFlow("Not running")
     val status: StateFlow<String> = _status.asStateFlow()
     private var server: BrainServer? = null
-    private var speaker: AndroidSpeaker? = null
     private var startJob: Job? = null
     private var logJob: Job? = null
 
@@ -82,7 +81,6 @@ object BrainHolder {
             val session = if (config.vaControlUrl.isNotBlank()) HttpSessionControl(config.vaControlUrl, config.vaControlToken) else null
             val sinks = mutableListOf<OutputSink>()
             if (config.outputUrl.isNotBlank()) sinks += HttpOutput(config.outputUrl)
-            if (config.speakLocally) sinks += AndroidSpeaker(app, { s, e -> b.onSpoke(s, e) }, { b.log(LogLevel.WARN, it) }).also { speaker = it }
             val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
             b = Supervisor(config, llm, { cap }, knowledge, { session }, MultiOutput(sinks) { b.log(LogLevel.WARN, it) },
                 System::currentTimeMillis, { LocalDateTime.now().format(fmt) })
@@ -114,7 +112,6 @@ object BrainHolder {
         val b = _brain.value
         _brain.value = null
         server?.stop(); server = null
-        speaker?.close(); speaker = null
         b?.close()
         logJob?.cancel()
         _status.value = "Not running"

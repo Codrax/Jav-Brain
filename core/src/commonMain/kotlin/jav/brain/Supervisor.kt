@@ -124,6 +124,7 @@ class Supervisor(
                     history.clear(); log(LogLevel.DEBUG, "new conversation")
                 }
                 sessionId = e.sessionId
+                e.timestamp.takeIf { it > 0 }?.let { t -> synchronized(wakes) { wakes.addLast(t); while (wakes.size > 10) wakes.removeFirst() } }
                 scope.launch { deviceContext(maxAgeMs = 0) }   // ready by the time the user stops talking
                 log(LogLevel.INFO, "session ${e.sessionId?.take(8)} woke (${e.keyword ?: "?"})")
             }
@@ -188,7 +189,8 @@ class Supervisor(
         // Say it while the actions are still being generated, but only for words that are final.
         var saidEarly: String? = null
         val early: (String) -> Unit = { s -> saidEarly = s; scope.launch { say(u.sessionId, s) } }
-        var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" })
+        val wakeWord = heardWake(u.audioStart, u.audioEnd)
+        var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord)
         if (u.source == "live") {
             update(turnId) { it.copy(status = "waiting for transcript", decision = attempt.decision, raw = attempt.raw) }
             _state.value = "waiting"
@@ -202,7 +204,7 @@ class Supervisor(
                     text = final
                     update(turnId) { it.copy(input = final, source = "live → transcript") }
                     _state.value = "thinking"
-                    attempt = decide(text, emptyList(), early)
+                    attempt = decide(text, emptyList(), early, wakeWord)
                 }
             }
         }
@@ -273,14 +275,14 @@ class Supervisor(
     }
 
     /** One model call. [text] = new transcript (or null when [extra] carries action results). */
-    private suspend fun decide(text: String?, extra: List<Msg>, earlySay: ((String) -> Unit)? = null): Attempt {
+    private suspend fun decide(text: String?, extra: List<Msg>, earlySay: ((String) -> Unit)? = null, wakeWord: Boolean = false): Attempt {
         refreshDevices(force = false)
         val k = knowledge.current()
         knowledgeInfo = knowledge.description
         val devices = _devices.value
         val messages = ArrayList<Msg>(history)
         val sent = text?.let {
-            val ctx = PromptBuilder.context(nowText(), lastSpokeAt.takeIf { t -> t > 0 }?.let { t -> clock() - t }, deviceContext(maxAgeMs = 5_000))
+            val ctx = PromptBuilder.context(nowText(), lastSpokeAt.takeIf { t -> t > 0 }?.let { t -> clock() - t }, deviceContext(maxAgeMs = 5_000), wakeWord)
             Msg("user", "$ctx\nTranscript: \"$it\"")
         }
         if (sent != null) messages += sent
@@ -314,6 +316,14 @@ class Supervisor(
     }
 
     @Volatile private var lastSpokeAt = 0L
+    /** When voice activation heard the wake word (epoch ms), to tell the model an utterance contains it. */
+    private val wakes = ArrayDeque<Long>()
+
+    /** The wake event comes when the word ends; allow for the word itself and timing slack. */
+    private fun heardWake(from: Long?, to: Long?): Boolean {
+        if (from == null || to == null) return false
+        return synchronized(wakes) { wakes.any { it in (from - 500)..(to + 1_500) } }
+    }
 
     private suspend fun say(sessionId: String?, text: String) {
         lastSpokeAt = clock()

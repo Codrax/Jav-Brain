@@ -27,7 +27,7 @@ Nothing is said or done before that. Transcripts overlapping a time Jav was spea
 the built-in voice) by more than half are its own voice and are ignored.
 
 ## Out: OutputDirective
-POSTed to `outputUrl` (the output module) if set, spoken by the system voice if `speakLocally`, and kept for `GET /outputs`.
+POSTed to `outputUrl` (the output module) if set, and kept for `GET /outputs`. The brain itself never speaks.
 ```json
 {"id":4,"sessionId":"4ac808dc50","type":"say","text":"Opening YouTube.","interrupt":false,"createdAt":1798211291500}
 ```

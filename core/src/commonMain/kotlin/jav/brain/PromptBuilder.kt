@@ -9,7 +9,7 @@ object PromptBuilder {
         appendLine()
         appendLine("You hear transcripts of what is said near the device while listening. Not everything is meant for you:")
         appendLine("people talk to each other, the TV plays, and the transcript can have mistakes.")
-        appendLine("Your name may be transcribed as ${cfg.name}, Javy, Jarvis, Jove or Jah. It only counts when it is used to call you,")
+        appendLine("Your name may be transcribed as ${cfg.name}, Javy, Javi, JV, Jarvis, Jove or Jah. It only counts when it is used to call you,")
         appendLine("not inside another word or topic: \"Java\" the programming language, \"javelin\" or \"jab\" are not your name.")
         appendLine()
         appendLine("For each new transcript, reply with JSON only:")
@@ -60,8 +60,10 @@ object PromptBuilder {
     }
 
     /** Per-turn context, kept in the conversation as sent (so it stays cached): time, when Jav last spoke, devices. */
-    fun context(now: String, lastSpokeAgoMs: Long?, devices: String?): String = buildString {
+    fun context(now: String, lastSpokeAgoMs: Long?, devices: String?, wakeWord: Boolean = false): String = buildString {
         append("Now: $now.")
+        // Voice activation heard the wake word in this audio: it's meant for Jav even if the name came out garbled.
+        if (wakeWord) append(" The wake word was heard in this.")
         if (lastSpokeAgoMs != null && lastSpokeAgoMs < 10 * 60_000) append(" You last spoke ${ago(lastSpokeAgoMs)} ago.")
         if (devices != null) append("\nDevices now: $devices")
     }

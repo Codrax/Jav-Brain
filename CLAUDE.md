@@ -12,9 +12,8 @@ core/            KMP (jvm + android). No UI.
   src/jvmShared    plain folder compiled into jvmMain AND androidMain: LlamaNative + LocalLlm (JNI), CapClient + ProxyKnowledge
 native/          CMakeLists.txt + jni/jav_llama.cpp; llama.cpp is a submodule pinned to b13709
 debug-ui/        BrainDebugScreen (Dashboard / Settings / Logs via DebugTabs), config editor
-app-desktop/     CLI + --debug-ui, --say, --bench, --fake-devices, --render-png; DesktopSpeaker (spd-say / System.Speech,
-                 never blocks: `spd-say -w` returns 45–50 s late on the owner's PC, speech end is estimated)
-app-android/     BrainService (FGS) + BrainHolder; AndroidSpeaker (system TTS); debug = DebugActivity, release = LauncherActivity
+app-desktop/     CLI + --debug-ui, --say, --bench, --fake-devices, --render-png
+app-android/     BrainService (FGS) + BrainHolder; debug = DebugActivity, release = LauncherActivity
 models/          GGUF, not committed (scripts/fetch-models.sh). bench/ test utterances.
 ```
 
@@ -50,7 +49,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - Claims without actions ("Calling…", "Checking…", "I'll try again") are replaced in code (Supervisor.guard).
 - The model never sees shell, file write/delete, package or service changes (ActionHints.hidden): a 4B
   improvised `process.run "dial …"`. Clients calling the proxy directly still can.
-- Per-turn context: time, "you last spoke N s ago" (follow-ups without the name count), and "Devices now"
+- Per-turn context: "The wake word was heard in this" when a VA wake event falls inside the utterance's audio
+  (the name is often garbled: JV, Jeff, Javi), time, "you last spoke N s ago" (follow-ups without the name count), and "Devices now"
   (online + what's playing via media.info, fetched in parallel at wake, cached 5 s).
 - Proxy certificate: pin `capFingerprint`; empty = trust the first one seen this run (logged with the value to pin).
 - Knowledge: hash check on every prompt via the proxy (`GET /knowledge?hash=`), last copy persisted.
@@ -60,10 +60,12 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   (`-Pjav.cpu=true` forces CPU). `ModelConfig.gpuLayers` -1 = all layers on the GPU. On the owner's RX 6650 XT
   the 4B answers in ~1–2 s a turn (CPU: 3–4 s) and the system prompt is read in ~1 s (CPU: ~10 s).
   Android stays CPU (gpuLayers 0, no Vulkan build).
+- **No system voice** (owner's call: speech-dispatcher / Android TTS were removed). The brain only emits
+  directives (`outputUrl`, `/outputs`); speaking is the output module's job, built later.
 - Ports: brain 7740. VA control 7701, VPU 7710, proxy 7720.
 
 ## Next
-- Output module (port 7750?) replaces the system voice; it should POST `/output/spoke` for echo suppression.
+- Output module (port 7750?): Jav's own voice, done the owner's way. It should POST `/output/spoke` for echo suppression.
 - Knowledge & personality sync server (links to the proxy as a peer with a `knowledge` capability, `knowledge.get {hash}`).
 - Speaker ID from the VPU (owner vs guest) as an input to `addressed`.
 - Faster generation on the phone (~10 tok/s): try a smaller model just for the addressed check, or ORT/QNN NPU later.

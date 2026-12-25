@@ -55,8 +55,6 @@ data class BrainConfig(
     val knowledgeTimeoutMs: Long = 800,
     /** Output module: POSTs every "say" directive here. Empty = only the debug UI and /outputs. */
     val outputUrl: String = "",
-    /** Temporary: speak "say" directives with the system's text-to-speech until the output module exists. */
-    val speakLocally: Boolean = true,
     /** Keep the VA session open this long while thinking / acting. */
     val thinkExtendMs: Long = 20_000,
     /** Conversation turns kept per session (older ones are dropped from the prompt). */
