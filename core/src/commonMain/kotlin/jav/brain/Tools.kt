@@ -26,6 +26,11 @@ data class DeviceInfo(
 /** How to call the DCM actions (Jav-DCM/PROTOCOL.md). The model only sees actions the device has. */
 object ActionHints {
     /** Arguments with a fixed set of values: the grammar allows exactly these (a small model invents others). */
+    /** Arguments that must be exactly these string keys, in this order (the device also takes others). */
+    val stringArgs: Map<String, List<String>> = mapOf(
+        "launch.app" to listOf("name"),
+    )
+
     val enums: Map<String, Pair<String, List<String>>> = mapOf(
         "media.key" to ("key" to listOf("play", "pause", "play_pause", "next", "previous", "stop")),
     )
@@ -34,7 +39,7 @@ object ActionHints {
         "info.get" to "-> battery, memory, storage, OS",
         "notify.show" to "title?, text",
         "browser.open" to "url: a web page",
-        "launch.app" to "start a program: command e.g. firefox, kate (PC) | package (Android)",
+        "launch.app" to "name: the app's name, e.g. WhatsApp, Kate, Spotify",
         "launch.open" to "path",
         "launch.list" to "query?",
         "clipboard.get" to "", "clipboard.set" to "text",

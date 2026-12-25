@@ -83,11 +83,16 @@ object PromptBuilder {
             // Per device: free actions share one rule; actions with fixed argument values get their own.
             val alts = usable.flatMap { d ->
                 val acts = d.actions.filter { it !in ActionHints.hidden }
-                val (fixed, free) = acts.partition { it in ActionHints.enums }
+                val (fixed, free) = acts.partition { it in ActionHints.enums || it in ActionHints.stringArgs }
                 val head = "\"{\" ws \"\\\"device\\\":\" ws ${lit(d.name)} \",\" ws \"\\\"action\\\":\" ws "
                 buildList {
                     if (free.isNotEmpty()) add(head + "(" + free.joinToString(" | ") { lit(it) } + ") \",\" ws \"\\\"args\\\":\" ws object ws \"}\"")
                     for (a in fixed) {
+                        ActionHints.stringArgs[a]?.let { keys ->
+                            add(head + lit(a) + " \",\" ws \"\\\"args\\\":\" ws \"{\" ws " +
+                                keys.joinToString(" \",\" ws ") { k -> lit(k) + " \":\" ws string" } + " ws \"}\" ws \"}\"")
+                            continue
+                        }
                         val (arg, values) = ActionHints.enums.getValue(a)
                         add(head + lit(a) + " \",\" ws \"\\\"args\\\":\" ws \"{\" ws " + lit(arg) + " \":\" ws (" +
                             values.joinToString(" | ") { lit(it) } + ") ws \"}\" ws \"}\"")

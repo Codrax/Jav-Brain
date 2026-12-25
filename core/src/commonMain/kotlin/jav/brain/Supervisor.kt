@@ -240,19 +240,29 @@ class Supervisor(
                 update(turnId) { it.copy(status = "acting", decision = d) }
                 val results = d.actions.map { act(it) }
                 outcomes += results
-                if (d.then == "wait_results" && rounds < config.maxActionRounds) {
+                val failed = results.filter { !it.ok }
+                // A failure is always reported (one more short round); results are read back when asked for.
+                val more = failed.isNotEmpty() || (d.then == "wait_results" && rounds < config.maxActionRounds)
+                if (more && rounds <= config.maxActionRounds) {
                     rounds++
                     _state.value = "thinking"
                     val res = Msg("user", "Results: " + results.joinToString("; ") { r ->
-                        "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data).take(700) else "error: ${r.error}"
-                    } + "\nNow answer out loud.")
+                        "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data).take(700) else "FAILED: ${r.error}"
+                    } + if (failed.isNotEmpty()) "\nSomething failed. Tell the owner in one short sentence what didn't work and why, in plain words. Don't try again." else "\nNow answer out loud.")
                     val next = decide(null, listOf(res), early)
                     raw += "\n" + next.raw
                     totals = totals.plus(next)
-                    val nd = next.decision ?: break
+                    val nd = next.decision?.takeIf { failed.isEmpty() || it.say.isNotBlank() }
+                    if (nd == null) {
+                        if (failed.isNotEmpty()) say(u.sessionId, "Sorry, that didn't work: ${failed.first().error ?: "the device refused"}.")
+                        break
+                    }
                     addHistory(res, Msg("assistant", compact(nd)))
-                    d = guard(nd.copy(addressed = true), afterResults = true)
+                    // After a failure: no retries from the model, just the explanation.
+                    d = guard(nd.copy(addressed = true, actions = if (failed.isEmpty()) nd.actions else emptyList()), afterResults = true)
                     continue
+                } else if (failed.isNotEmpty()) {
+                    say(u.sessionId, "Sorry, that didn't work: ${failed.first().error ?: "the device refused"}.")
                 }
             }
             break

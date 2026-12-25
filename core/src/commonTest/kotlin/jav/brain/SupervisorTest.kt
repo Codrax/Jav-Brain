@@ -179,3 +179,31 @@ class SessionEndTest {
         assertEquals(1, s.ended)
     }
 }
+
+class FailureIsSaidTest {
+    @Test fun failedActionIsReported() = runBlocking {
+        val said = mutableListOf<String>()
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("p", "Phone", "android", true, listOf("launch"), listOf("launch.app")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long) =
+                ActionOutcome("", action, false, error = "no app called \"whatsap\" on this phone")
+        }
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed":true,"say":"I couldn't open it: there's no app with that name.","actions":[{"device":"Phone","action":"launch.app","args":{"name":"x"}}],"then":"listen"}"""
+            else """{"addressed":true,"say":"Opening WhatsApp.","actions":[{"device":"Phone","action":"launch.app","args":{"name":"whatsap"}}],"then":"listen"}"""
+        }
+        val b = Supervisor(BrainConfig(), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) { said += d.text } }, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, open WhatsApp on my phone"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(listOf("Opening WhatsApp.", "I couldn't open it: there's no app with that name."), said)
+        assertEquals(1, b.turns.value.first().outcomes.size, "no retry after the failure")
+        assertTrue(llm.prompts.last().messages.last().content.contains("FAILED: no app called"))
+    }
+
+    @Test fun launchGrammarOnlyAllowsName() {
+        val g = PromptBuilder.grammar(listOf(DeviceInfo("p", "Phone", "android", true, listOf("launch"), listOf("launch.app"))))
+        assertTrue(g.contains("\"\\\"name\\\"\" \":\" ws string"), g)
+    }
+}

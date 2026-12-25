@@ -46,6 +46,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   general questions and device results (3–4 s a turn on the PC CPU). PC default = 4B when present; the phone
   stays on 2B for speed. Ollama's qwen3-vl:8b always "thinks" (think:false ignored in Ollama 0.33.3): unusable.
   Letter counting fails on all of them.
+- A failed action is always said out loud: one short extra model round with the error (no retries allowed),
+  else "Sorry, that didn't work: <error>". `launch.app` args are grammar-constrained to `{name}`.
 - Claims without actions ("Calling…", "Checking…", "I'll try again") are replaced in code (Supervisor.guard).
 - The model never sees shell, file write/delete, package or service changes (ActionHints.hidden): a 4B
   improvised `process.run "dial …"`. Clients calling the proxy directly still can.
