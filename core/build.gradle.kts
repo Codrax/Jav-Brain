@@ -33,7 +33,7 @@ kotlin {
         }
         // The JNI binding (libjavllama) has the same Java signature on desktop and Android,
         // so it lives in one folder compiled into both targets.
-        jvmMain { kotlin.srcDir("src/jvmShared/kotlin") }
-        getByName("androidMain") { kotlin.srcDir("src/jvmShared/kotlin") }
+        jvmMain { kotlin.srcDir("src/jvmShared/kotlin"); dependencies { api("jav.dcm:core") } }
+        getByName("androidMain") { kotlin.srcDir("src/jvmShared/kotlin"); dependencies { api("jav.dcm:core") } }
     }
 }

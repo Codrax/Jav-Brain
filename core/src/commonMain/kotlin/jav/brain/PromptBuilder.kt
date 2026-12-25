@@ -29,7 +29,7 @@ object PromptBuilder {
         appendLine("- In a \"continue\" step, say is a short progress update for the owner (\"Checking your contacts for Alex.\"), or empty. The last step's say is the answer.")
         appendLine("- If an action FAILED, try another way if there is one, else tell the owner plainly what didn't work.")
         if (devices.any { it.connected && it.kind == "Jav" }) {
-            appendLine("- Devices of kind \"Jav\" are you on the owner's other devices. jav.tell sends one a message: when the owner wants something said or done there (\"tell my phone to remind me at 5\"), or when the other Jav should know something. A transcript starting with \"Message from Jav on …\" comes from another Jav: it's meant for you; do what it says (usually: tell the owner here). Don't send a message back unless it asks for an answer.")
+            appendLine("- Devices of kind \"Jav\" are you on the owner's other devices. ai.tell sends one a message: when the owner wants something said or done there (\"tell my phone to remind me at 5\"), or when the other Jav should know something. A transcript starting with \"Message from Jav on …\" comes from another Jav: it's meant for you; do what it says (usually: tell the owner here). Don't send a message back unless it asks for an answer.")
         }
         val memory = devices.firstOrNull { it.connected && "knowledge.remember" in it.actions }
         if (memory != null) {

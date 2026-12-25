@@ -51,8 +51,10 @@ class Supervisor(
     digestCache: DigestCache = NoDigestCache,
     /** Rewrites relative dates in a fact before it's saved ("next Tuesday" → "on Tuesday 29 December 2026"). */
     private val absoluteDates: (String) -> String = { it },
-    /** Other brains through the proxy (messages, who answers a shared wake word). Null = alone. */
+    /** The proxy's wake referee (who answers when several Javs heard it). Null = alone. */
     private val network: () -> BrainNetwork? = { null },
+    /** This Jav's own device uuid on the proxy (BrainLink), so it doesn't list itself. */
+    private val selfUuid: () -> String? = { null },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val inbox = Channel<Utterance>(Channel.UNLIMITED)
@@ -103,6 +105,8 @@ class Supervisor(
                             val deviceId: String = "") {
         /** Final text from the transcript (speculative utterances only). */
         val final = CompletableDeferred<String?>()
+        /** ai.ask: what this Jav ended up saying. */
+        @Volatile var answer: CompletableDeferred<String>? = null
         @Volatile var turnId = 0L
     }
 
@@ -110,35 +114,34 @@ class Supervisor(
     private val quiet = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     /** Wake claims still waiting for the referee, per session. */
     private val verdicts = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
-    @Volatile var peers: List<String> = emptyList()
-        private set
+    /** Other Javs online: devices of the proxy with the "ai" capability. */
+    val peers: List<String> get() = _devices.value.filter { it.kind == "Jav" && it.connected }.map { it.name }
 
-    private fun startNetwork() {
-        scope.launch {   // presence
-            while (true) {
-                network()?.let { n -> runCatching {
-                    val now = n.hello().filter { it != "Jav on ${config.deviceId}" }
-                    if (now != peers) { peers = now; refreshDevices(force = true) }   // another Jav came or went
-                } }
-                delay(10_000)
-            }
-        }
-        scope.launch {   // inbox: messages from other brains become input
-            while (true) {
-                val n = network()
-                if (n == null) { delay(5_000); continue }
-                val msgs = runCatching { n.inbox(25_000) }.getOrElse { delay(5_000); emptyList() }
-                for (m in msgs) {
-                    log(LogLevel.INFO, "message from ${m.fromName}: \"${m.text}\"")
-                    inbox.trySend(Utterance(sessionId, "Message from ${m.fromName}: ${m.text}", "peer", null, null, config.deviceId).also { it.final.complete(null) })
-                }
-            }
-        }
+    /** A message from another Jav (its ai.tell, through the proxy): becomes input, always for this Jav. */
+    fun onPeerMessage(fromName: String, text: String) {
+        log(LogLevel.INFO, "message from $fromName: \"$text\"")
+        inbox.trySend(Utterance(sessionId, "Message from $fromName: $text", "peer", null, null, config.deviceId).also { it.final.complete(null) })
+    }
+
+    /** A question from a client (ai.ask): thought through like a typed request; returns what this Jav answered. */
+    suspend fun ask(text: String): String {
+        val u = Utterance(sessionId, text.trim(), "manual", null, null, config.deviceId).also { it.final.complete(null) }
+        val answer = CompletableDeferred<String>()
+        u.answer = answer
+        inbox.send(u)
+        return withTimeoutOrNull(120_000) { answer.await() } ?: "(no answer in 2 minutes)"
     }
 
     fun start() {
-        startNetwork()
-        loop = scope.launch { for (u in inbox) runCatching { handle(u) }.onFailure { if (it is CancellationException) throw it; log(LogLevel.ERROR, "turn failed: ${it.message}") } }
+        loop = scope.launch {
+            for (u in inbox) {
+                runCatching { handle(u) }.onFailure { if (it is CancellationException) throw it; log(LogLevel.ERROR, "turn failed: ${it.message}") }
+                u.answer?.let { a ->
+                    val t = _turns.value.firstOrNull { it.id == u.turnId }
+                    a.complete(t?.steps?.lastOrNull { it.say.isNotBlank() }?.say ?: t?.decision?.say.orEmpty())
+                }
+            }
+        }
         scope.launch {
             refreshDevices(force = true)
             // Read the system prompt now, so the first utterance doesn't wait for it.
@@ -439,10 +442,13 @@ class Supervisor(
     }
 
     private suspend fun act(a0: PlannedAction): ActionOutcome {
-        val a = if (a0.action == "knowledge.remember") {
-            val fact = (a0.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-            if (fact == null) a0 else a0.copy(args = JsonObject(a0.args + ("fact" to kotlinx.serialization.json.JsonPrimitive(absoluteDates(fact)))))
-        } else a0
+        val a = when (a0.action) {
+            "knowledge.remember" -> (a0.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                ?.let { fact -> a0.copy(args = JsonObject(a0.args + ("fact" to kotlinx.serialization.json.JsonPrimitive(absoluteDates(fact))))) } ?: a0
+            // The receiving Jav learns who wrote.
+            "ai.tell" -> a0.copy(args = JsonObject(a0.args + ("from" to kotlinx.serialization.json.JsonPrimitive("Jav on ${config.deviceId}"))))
+            else -> a0
+        }
         if (a.device.equals(self.name, true) || a.device == SELF) {
             if (a.action != "conversation.reset") return ActionOutcome(self.name, a.action, false, error = "unknown action")
             resetAfterTurn = true   // cleared once this turn is over, the reset exchange included
@@ -483,7 +489,7 @@ class Supervisor(
         devicesAt = clock()
         val g = gateway() ?: run { _devices.value = emptyList(); return }
         try {
-            val list = g.devices()
+            val list = g.devices().filter { it.uuid != selfUuid() }   // this Jav itself is a device of the proxy too
             if (list.map { it.name to it.actions } != _devices.value.map { it.name to it.actions })
                 log(LogLevel.INFO, "devices: " + list.joinToString { "${it.name}${if (it.connected) "" else " (offline)"} ${it.actions.size} actions" })
             _devices.value = list

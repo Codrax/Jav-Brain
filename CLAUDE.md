@@ -92,10 +92,11 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   get/list are hidden. Relative dates in saved facts are rewritten in code (RelativeDates: the 4B ignored the
   rule). Facts beyond 1/8 of the context are compressed by the model once per knowledge hash (KnowledgeDigest,
   persisted in brain-knowledge-digest.json / app storage); until it's ready, the newest facts that fit.
-- **Other brains** (through the proxy's /brains, owner's design): each brain says hello every 10 s (id = its
-  deviceId, name "Jav on <deviceId>"), reads its inbox (long poll) and lists the other brains as devices of kind
-  "Jav" with `jav.tell {text}`, described as running on the owner's phone/computer. A message arrives as input
-  "Message from Jav on …" (source peer; typed and peer input are grammar-forced addressed).
+- **Other brains** are devices of the proxy (owner's call): each Jav links as a device (`BrainLink`: the device
+  module's engine, identity in ~/.config/jav-brain or app storage/link, block for cap.conf in the debug UI) with
+  capability `ai`: `ai.tell {text, from}` (becomes input "Message from Jav on …", grammar-forced addressed),
+  `ai.ask {text}` (returns the answer), `ai.info`. Other Javs appear as devices of kind "Jav" (its own uuid is
+  filtered out); the model messages them with `ai.tell`.
 - **Who answers a shared wake word:** on a VA wake event the brain claims it at the proxy with the wake score
   (VPU passes it). Losing → the session is quiet: no thinking, no output, the VA session is ended. Proxy
   unreachable or alone → this brain answers.

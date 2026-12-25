@@ -1,6 +1,11 @@
 package jav.brain.desktop
 
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -108,12 +113,15 @@ fun main(args: Array<String>) {
     }
 
     lateinit var brain: Supervisor
+    val dry = "bench" in opts || "fake-devices" in opts
+    // This Jav as a device of the proxy (capability "ai"): identity in ~/.config/jav-brain (or next to --config).
+    val linkDir = File(opts["link-dir"] ?: (System.getenv("XDG_CONFIG_HOME")?.ifBlank { null } ?: (System.getProperty("user.home") + "/.config")) + "/jav-brain")
+    val link = if (config.capUrl.isNotBlank() && !dry) jav.brain.BrainLink(linkDir, "Jav on ${config.deviceId}", config.capUrl) { brain } else null
     fun newCap(c: BrainConfig) = if (c.capUrl.isNotBlank()) CapClient(c.capUrl, c.capPassword, c.capFingerprint, { fp ->
         brain.log(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run. Pin it: \"capFingerprint\": \"$fp\"")
-    }, brainId = c.deviceId, brainName = "Jav on ${c.deviceId}") else null
+    }, brainId = link?.uuid ?: c.deviceId) else null
     // Replaced when Settings → Apply changes the proxy (no restart needed for that).
     var cap = newCap(config)
-    val dry = "bench" in opts || "fake-devices" in opts
     val gateway: () -> DeviceGateway? = { if (dry) DryGateway(if ("fake-devices" in opts) null else cap) else cap }
     val cacheFile = File(configFile.absoluteFile.parentFile, "brain-knowledge.json")
     val fallback = DefaultKnowledge.of(config)
@@ -132,9 +140,15 @@ fun main(args: Array<String>) {
     val output = MultiOutput(sinks) { brain.log(LogLevel.WARN, it) }
 
     val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
-    brain = Supervisor(config, llm, gateway, knowledge, session, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) }, FileDigestCache(File(configFile.absoluteFile.parentFile, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) }, network = { if (dry) null else cap })
+    brain = Supervisor(config, llm, gateway, knowledge, session, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) }, FileDigestCache(File(configFile.absoluteFile.parentFile, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) }, network = { if (dry) null else cap }, selfUuid = { link?.uuid })
 
     startup.forEach { brain.log(LogLevel.DEBUG, it) }
+    link?.let { l ->
+        if (l.created) println("\nAdd this Jav to the proxy's device list (cap.conf):\n\n" + l.pairing)
+        brain.log(LogLevel.INFO, "this Jav on the proxy: ${l.uuid} (capability ai)")
+        CoroutineScope(Dispatchers.Default).launch { l.engine.logEvents.collect { e -> brain.log(e.level.let { LogLevel.valueOf(it.name) }, "link: ${e.message}") } }
+        l.start()
+    }
     if (!llm.ready) brain.log(LogLevel.ERROR, "model not ready: ${llm.name}")
     brain.start()
 
@@ -181,7 +195,7 @@ fun main(args: Array<String>) {
         brain.log(LogLevel.ERROR, "brain API failed to start on port ${config.listenPort}: ${e.message}")
     }
     brain.log(LogLevel.INFO, "API on http://${config.listenHost}:${config.listenPort} · proxy ${config.capUrl.ifBlank { "off" }} · knowledge ${knowledge.description}")
-    Runtime.getRuntime().addShutdownHook(Thread { server?.stop(); brain.close() })
+    Runtime.getRuntime().addShutdownHook(Thread { server?.stop(); link?.close(); brain.close() })
 
     opts["render-png"]?.let { out ->
         Thread.sleep(6_000)
@@ -199,7 +213,7 @@ fun main(args: Array<String>) {
     if ("debug-ui" in opts) {
         application {
             Window(onCloseRequest = ::exitApplication, title = "Jav · brain · debug", state = rememberWindowState(width = 820.dp, height = 1000.dp)) {
-                BrainDebugScreen(brain, processors = listOf("auto", "gpu", "cpu"), onConfigChange = { c ->
+                BrainDebugScreen(brain, processors = listOf("auto", "gpu", "cpu"), hostSettings = { link?.let { LinkCard(it) } }, onConfigChange = { c ->
                     configFile.writeText(BrainJson.encodeToString(BrainConfig.serializer(), c))
                     val old = brain.config
                     // The proxy and the prompt settings apply now; the model and ports need a restart.
@@ -231,4 +245,20 @@ private fun parseArgs(args: Array<String>): Map<String, String> {
         if (a in flags || a == "h") { out[if (a == "h") "help" else a] = ""; i++ } else { out[a] = args.getOrElse(i + 1) { "" }; i += 2 }
     }
     return out
+}
+
+/** This Jav as a device of the proxy: linked or not, and the block for cap.conf. */
+@androidx.compose.runtime.Composable
+private fun LinkCard(link: jav.brain.BrainLink) {
+    val state by link.engine.linkState.collectAsState()
+    androidx.compose.material3.Card(androidx.compose.ui.Modifier.fillMaxWidth()) {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(14.dp)) {
+            androidx.compose.material3.Text("This Jav on the proxy (capability ai): " + if (state.connected) "linked" else "not linked" +
+                (state.lastError?.let { " · $it" } ?: ""), fontSize = 13.sp)
+            androidx.compose.material3.Text("Add to the proxy's cap.conf:", fontSize = 12.sp, color = androidx.compose.ui.graphics.Color.Gray)
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                androidx.compose.material3.Text(link.pairing, fontSize = 12.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            }
+        }
+    }
 }

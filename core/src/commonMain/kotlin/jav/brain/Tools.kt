@@ -33,7 +33,7 @@ object ActionHints {
     val stringArgs: Map<String, List<String>> = mapOf(
         "launch.app" to listOf("name"),
         "knowledge.remember" to listOf("fact"),
-        "jav.tell" to listOf("text"),
+        "ai.tell" to listOf("text"),
         "knowledge.forget" to listOf("fact"),
         "launch.close" to listOf("name"),
         "window.close" to listOf("match"),
@@ -75,7 +75,7 @@ object ActionHints {
         "android-message.list" to "",
         "launch.close" to "name: the app to close",
         "knowledge.remember" to "fact: one short sentence about the owner, third person",
-        "jav.tell" to "text: a message for that Jav; it tells the owner there or acts on it",
+        "ai.tell" to "text: a message for that Jav; it tells the owner there or acts on it",
         "conversation.reset" to "reset / start over / forget or clear this conversation, chat or context (long-term knowledge stays)",
         "knowledge.forget" to "fact: a stored fact the owner explicitly asked to delete (never for 'clear the chat')",
         "window.close" to "match: the app or window to close",
@@ -98,7 +98,7 @@ object ActionHints {
         "filesystem.read", "screenshot.take", "process.list", "services.list", "window.list", "launch.list",
         "process.run", "process.kill", "filesystem.delete", "filesystem.write", "android-install.apk",
         "packages.install", "packages.remove", "packages.upgrade", "services.control",
-        "knowledge.get", "knowledge.list",
+        "knowledge.get", "knowledge.list", "ai.ask", "ai.info",
     )
 
     fun describe(action: String) = action + "(" + (args[action] ?: "") + ")"

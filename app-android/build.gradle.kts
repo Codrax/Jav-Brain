@@ -66,7 +66,8 @@ android {
     }
 
     packaging {
-        resources.excludes += listOf("META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties", "META-INF/*.kotlin_module")
+        resources.excludes += listOf("META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties", "META-INF/*.kotlin_module",
+            "META-INF/LICENSE.md", "META-INF/LICENSE-notice.md", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
         // The NPU loader (FastRPC) opens libggml-htp-v73.so by path: native libraries must be extracted on install.
         jniLibs.useLegacyPackaging = true
     }

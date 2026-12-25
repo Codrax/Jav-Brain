@@ -41,6 +41,14 @@ class DebugActivity : ComponentActivity() {
                     hostSettings = {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Models folder: ${BrainHolder.modelDir(this@DebugActivity)}")
+                            BrainHolder.link?.let { lk ->
+                                val st by lk.engine.linkState.collectAsState()
+                                Text("This Jav on the proxy (capability ai): " + if (st.connected) "linked" else "not linked" + (st.lastError?.let { " · $it" } ?: ""))
+                                Text("Add to the proxy's cap.conf:")
+                                androidx.compose.foundation.text.selection.SelectionContainer {
+                                    Text(lk.pairing, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                                }
+                            }
                             OutlinedButton(onClick = { BrainService.stop(this@DebugActivity) }) { Text("Stop service") }
                         }
                     },
