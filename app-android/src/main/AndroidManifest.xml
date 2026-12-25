@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17: the proxy is usually on the LAN. Localhost (VA, VPU, output) is exempt. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Cleartext: the other modules are reached over plain HTTP on localhost. -->
+    <application
+        android:label="@string/app_name"
+        android:icon="@android:drawable/ic_menu_compass"
+        android:largeHeap="true"
+        android:usesCleartextTraffic="true">
+
+        <service
+            android:name=".BrainService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="On-device language model of the user's voice assistant (local HTTP server for the voice processing app)" />
+        </service>
+    </application>
+</manifest>

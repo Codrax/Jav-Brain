@@ -1,0 +1,141 @@
+package jav.brain
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+private class FakeLlm(val reply: (Prompt) -> String) : Llm {
+    override val name = "fake"
+    override val ready = true
+    val prompts = mutableListOf<Prompt>()
+    override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean): LlmResult {
+        prompts += prompt
+        val r = reply(prompt)
+        // stream char by char so early stop works
+        for (i in 1..r.length) if (!onText(r.substring(0, i))) return LlmResult(r.substring(0, i), stopped = true)
+        return LlmResult(r)
+    }
+}
+
+private class FakeGateway : DeviceGateway {
+    val calls = mutableListOf<String>()
+    override suspend fun devices() = listOf(DeviceInfo("u1", "PC", "linux", true, listOf("browser", "info"), listOf("browser.open", "info.get")))
+    override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+        calls += "$uuid $action $args"
+        return ActionOutcome("", action, true, buildJsonObject { put("battery", JsonPrimitive(81)) })
+    }
+}
+
+private class FakeOutput : OutputSink {
+    val said = mutableListOf<String>()
+    override suspend fun emit(d: OutputDirective) { said += d.text }
+}
+
+class SupervisorTest {
+    private fun brain(llm: Llm, gw: FakeGateway = FakeGateway(), out: FakeOutput = FakeOutput()) =
+        Supervisor(BrainConfig(), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
+            .also { it.start() }
+
+    private suspend fun Supervisor.waitIdle(turns: Int) = withTimeout(5_000) {
+        while (this@waitIdle.turns.value.size < turns || this@waitIdle.turns.value.any { it.status in setOf("thinking", "acting", "waiting for transcript") }) delay(10)
+    }
+
+    @Test fun notAddressedStopsEarly() = runBlocking {
+        val out = FakeOutput()
+        val b = brain(FakeLlm { """{"addressed": false, "say": "", "actions": [], "then": "listen"}""" }, out = out)
+        b.onEvent(BrainEvent("transcript", "s1", text = "pass the salt"))
+        b.waitIdle(1)
+        assertEquals("not for me", b.turns.value[0].status)
+        assertTrue(b.turns.value[0].raw.length < 30, "generation stopped right after addressed=false")
+        assertTrue(out.said.isEmpty())
+    }
+
+    @Test fun actsAndSays() = runBlocking {
+        val gw = FakeGateway(); val out = FakeOutput()
+        val b = brain(FakeLlm { """{"addressed": true, "say": "Opening YouTube.", "actions": [{"device": "PC", "action": "browser.open", "args": {"url": "https://youtube.com"}}], "then": "end"}""" }, gw, out)
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav open youtube"))
+        b.waitIdle(1)
+        assertEquals(listOf("Opening YouTube."), out.said)
+        assertEquals(1, gw.calls.size)
+        assertTrue(gw.calls[0].startsWith("u1 browser.open"))
+    }
+
+    @Test fun waitsForResultsThenAnswers() = runBlocking {
+        val out = FakeOutput()
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Your battery is at 81 percent.", "actions": [], "then": "end"}"""
+            else """{"addressed": true, "say": "", "actions": [{"device": "PC", "action": "info.get", "args": {}}], "then": "wait_results"}"""
+        }
+        val b = brain(llm, out = out)
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav what's my battery"))
+        b.waitIdle(1)
+        assertEquals(listOf("Your battery is at 81 percent."), out.said)
+        assertEquals(2, b.turns.value[0].rounds)
+        assertTrue(llm.prompts[1].messages.last().content.contains("81"))
+    }
+
+    @Test fun speculativeConfirmedByTranscript() = runBlocking {
+        val out = FakeOutput()
+        val llm = FakeLlm { """{"addressed": true, "say": "Hi!", "actions": [], "then": "listen"}""" }
+        val b = brain(llm, out = out)
+        b.onEvent(BrainEvent("session", "s1", event = "wake"))
+        b.onEvent(BrainEvent("live", "s1", text = "Hey Jav, hello there"))
+        b.onEvent(BrainEvent("session", "s1", event = "speech_end"))
+        delay(100)
+        assertTrue(out.said.isEmpty(), "nothing is said before the transcript confirms")
+        b.onEvent(BrainEvent("transcript", "s1", text = "Hey Jav, hello there."))
+        b.waitIdle(1)
+        assertEquals(listOf("Hi!"), out.said)
+        assertEquals(1, llm.prompts.size, "same words: no second model call")
+    }
+
+    @Test fun speculativeReplacedWhenTranscriptDiffers() = runBlocking {
+        val llm = FakeLlm { p -> if (p.messages.last().content.contains("lights")) """{"addressed": true, "say": "Lights.", "actions": [], "then": "end"}"""
+                                 else """{"addressed": true, "say": "Lies.", "actions": [], "then": "end"}""" }
+        val out = FakeOutput()
+        val b = brain(llm, out = out)
+        b.onEvent(BrainEvent("live", "s1", text = "Jav turn off the lies"))
+        b.onEvent(BrainEvent("session", "s1", event = "speech_end"))
+        delay(50)
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav turn off the lights"))
+        b.waitIdle(1)
+        assertEquals(listOf("Lights."), out.said)
+        assertEquals(2, llm.prompts.size)
+    }
+
+    @Test fun ownVoiceIsIgnored() = runBlocking {
+        val llm = FakeLlm { """{"addressed": true, "say": "x", "actions": [], "then": "listen"}""" }
+        val b = brain(llm)
+        b.onSpoke(1_000, 3_000)
+        b.onEvent(BrainEvent("transcript", "s1", text = "Opening YouTube", audioStart = 1_100, audioEnd = 2_900))
+        delay(100)
+        assertTrue(b.turns.value.isEmpty())
+    }
+
+    @Test fun parserIsTolerant() {
+        val d = DecisionParser.parse("Sure! ```json\n{\"addressed\": true, \"say\": \"ok\", \"actions\": [], \"then\": \"whatever\"}\n```")
+        assertEquals("ok", d.say); assertEquals("listen", d.then)
+        assertTrue(DecisionParser.earlyNotAddressed("{\"addressed\": false"))
+    }
+}
+
+class EarlySayTest {
+    @Test fun sayIsReadyBeforeActions() {
+        assertEquals(null, DecisionParser.earlySay("""{"addressed": true, "say": "Open"""))
+        assertEquals("Opening \"it\".", DecisionParser.earlySay("""{"addressed": true, "say": "Opening \"it\".", "act"""))
+        assertEquals(null, DecisionParser.earlySay("""{"addressed": false, "say": "x", """))
+    }
+}
+
+class ReadableTest {
+    @Test fun humanizes() {
+        val o = BrainJson.parseToJsonElement("""{"memoryTotal":67242508288,"memoryFree":7559880704,"battery":null,"uptimeSeconds":102661,"cpus":20}""")
+        assertEquals("""{"memoryTotal":"62.6 GB","memoryFree":"7.0 GB","uptimeSeconds":"1 d 4 h","cpus":20}""", Readable.of(o).toString())
+    }
+}

@@ -1,0 +1,53 @@
+# Jav-Brain
+
+Part of **Jav** ("YOU-DEVICE"). The supervisor: reads the VPU's realtime text, decides if it was meant for
+Jav, acts on devices through the proxy, tells the output what to say. Architecture: `../CLAUDE.md`. API: **PROTOCOL.md**.
+
+## Layout
+```
+core/            KMP (jvm + android). No UI.
+  src/commonMain   BrainConfig, Protocol, Supervisor (the loop), PromptBuilder (prompt + GBNF grammar + parser),
+                   Llm (interface, ChatML), OpenAiLlm, Ports (DeviceGateway / SessionControl / OutputSink),
+                   Knowledge, Tools (DeviceInfo, action arg hints), Readable (results for the model), BrainServer
+  src/jvmShared    plain folder compiled into jvmMain AND androidMain: LlamaNative + LocalLlm (JNI), CapClient + ProxyKnowledge
+native/          CMakeLists.txt + jni/jav_llama.cpp; llama.cpp is a submodule pinned to b13709
+debug-ui/        BrainDebugScreen (Dashboard / Settings / Logs via DebugTabs), config editor
+app-desktop/     CLI + --debug-ui, --say, --bench, --fake-devices, --render-png; DesktopSpeaker (spd-say / System.Speech)
+app-android/     BrainService (FGS) + BrainHolder; AndroidSpeaker (system TTS); debug = DebugActivity, release = LauncherActivity
+models/          GGUF, not committed (scripts/fetch-models.sh). bench/ test utterances.
+```
+
+## Commands
+```bash
+./gradlew :core:jvmTest
+./gradlew :app-desktop:runDebug
+java -Djava.library.path=app-desktop/build/native -cp "$(./gradlew -q :app-desktop:printClasspath)" jav.brain.desktop.MainKt --models models --fake-devices --bench bench/utterances.txt
+./gradlew :app-android:installDebug :app-android:pushModel
+adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
+```
+
+## Decisions
+- One model call per utterance writes `{addressed, say, actions, then}`, constrained by a GBNF grammar whose
+  device/action names are the ones the proxy lists right now. Generation stops at `"addressed": false`.
+- `say` is spoken as soon as it's complete in the stream (actions still generating), but only for final text.
+- Speculative start on the live text at `speech_end`; the final transcript confirms or restarts. Nothing is
+  said or done on unconfirmed words.
+- Prompt caching (native): state after the system prompt + state after the whole last prompt. History is kept
+  exactly as sent (with "Now: …"), past assistant turns rendered with the same empty think block, overheard
+  (not addressed) turns stay in the history, and the history is trimmed by half at once: all so the next
+  prompt starts with the cached text. Facts live in the system prompt. Snapshots (not KV trimming) because
+  Qwen3.5 is hybrid/recurrent.
+- Small-model lessons: examples are copied closely, so only show examples for devices that exist; results go
+  back as words with units ("memory free: 7.0 GB"), not raw JSON bytes; "Java" must be listed as NOT the name.
+- Proxy certificate: pin `capFingerprint`; empty = trust the first one seen this run (logged with the value to pin).
+- Knowledge: hash check on every prompt via the proxy (`GET /knowledge?hash=`), last copy persisted.
+- Android: the model is NOT in the APK (1.3 GB); `pushModel` puts it in `/sdcard/Android/data/com.codrutsoft.jav.brain/files/models/`.
+  App ID `com.codrutsoft.jav.brain` for debug and release. 4 threads (3–6 measured the same on the S23).
+- Ports: brain 7740. VA control 7701, VPU 7710, proxy 7720.
+
+## Next
+- Output module (port 7750?) replaces the system voice; it should POST `/output/spoke` for echo suppression.
+- Knowledge & personality sync server (links to the proxy as a peer with a `knowledge` capability, `knowledge.get {hash}`).
+- Speaker ID from the VPU (owner vs guest) as an input to `addressed`.
+- Faster generation on the phone (~10 tok/s): try a smaller model just for the addressed check, or ORT/QNN NPU later.
+- `llama_batch_get_one`/`llama_decode` are deprecated in b13709: move to `llama_batch_ext` + `llama_process`.

@@ -1,0 +1,59 @@
+# Brain protocol (v0.1)
+
+All JSON, UTF-8, times in Unix epoch ms. Base `http://{listenHost}:{listenPort}` (default `127.0.0.1:7740`).
+If `authToken` is set, every route except `/health` needs `Authorization: Bearer {authToken}`.
+
+| method & path | what | response |
+|---|---|---|
+| `GET /health` | liveness | `ok` |
+| `GET /status` | state | Status |
+| `POST /brain/events` | what the VPU hears: BrainEvent | 204 |
+| `POST /brain/input` | `{"text":"…"}` typed to Jav (testing): handled like a final transcript | 202 |
+| `GET /turns` | recent utterances and what was done with them, newest first | `[Turn]` |
+| `GET /outputs?after=<id>` | say directives with id > `after`, oldest first | `[OutputDirective]` |
+| `POST /output/spoke` | `{"start":ms,"end":ms}`: the output played Jav's voice then (echo suppression) | 204 |
+
+## In: BrainEvent (from the VPU, `brainUrl`)
+```json
+{"type":"session","sessionId":"4ac808dc50","deviceId":"samsung SM-S911B","timestamp":1798211290100,"event":"wake","keyword":"jav"}
+{"type":"live","sessionId":"4ac808dc50","timestamp":…,"text":"Jav, open you","audioStart":…,"audioEnd":…,"revision":12}
+{"type":"transcript","sessionId":"4ac808dc50","timestamp":…,"text":"Jav, open YouTube.","audioStart":…,"audioEnd":…,"transcriptId":7}
+```
+`session` events are voice activation's (`wake`, `speech_end`, `speech_resume`, `extended`, `sleep`), passed on by the VPU.
+
+Realtime: on `speech_end` the brain starts deciding on the latest `live` text. The `transcript` that follows
+confirms it (same words, ignoring case and punctuation: nothing is redone) or replaces it (decided again).
+Nothing is said or done before that. Transcripts overlapping a time Jav was speaking (`/output/spoke`, or
+the built-in voice) by more than half are its own voice and are ignored.
+
+## Out: OutputDirective
+POSTed to `outputUrl` (the output module) if set, spoken by the system voice if `speakLocally`, and kept for `GET /outputs`.
+```json
+{"id":4,"sessionId":"4ac808dc50","type":"say","text":"Opening YouTube.","interrupt":false,"createdAt":1798211291500}
+```
+`type`: `say` | `stop`. A `say` can come before the decision is complete: it is sent as soon as the model has
+written the `say` field (actions are still being generated).
+
+## The decision (what the model writes, constrained by a grammar)
+```json
+{"addressed":true,"say":"Opening YouTube.","actions":[{"device":"codrut-desktop","action":"browser.open","args":{"url":"https://youtube.com"}}],"then":"end"}
+```
+- `addressed`: meant for Jav? If false, generation stops right there.
+- `actions`: run through the proxy (`POST /clients/<uuid>/control`). Device names and actions are limited by
+  the grammar to what the proxy lists (enabled + available actions of connected devices).
+- `then`: `listen` (keep the VA session open), `end` (end it after speaking: `POST /session/end`), or
+  `wait_results`: run the actions, give the model their results, let it decide again (`maxActionRounds`, 2).
+While deciding, the VA session is extended by `thinkExtendMs` (`POST /session/extend`).
+
+## Knowledge & personality
+On every prompt the brain asks the proxy `GET /knowledge?hash=<the hash it has>` (Jav-CAP/PROTOCOL.md):
+304 = unchanged, 200 = new copy (kept in `brain-knowledge.json` / app storage). No proxy, no sync server,
+or no answer in `knowledgeTimeoutMs` (800 ms): the last copy, else the built-in personality.
+Facts go into the system prompt, so they're only re-read when the hash changes.
+
+Status:
+```json
+{"module":"jav-brain","version":"0.1.0","deviceId":"…","state":"idle","model":"llama.cpp · Qwen3.5-2B-Q4_K_M.gguf",
+ "modelReady":true,"capConnected":true,"devices":2,"knowledge":"synced 3f9a… · ok","sessionId":null,"now":…}
+```
+`state`: idle | thinking | waiting (for the final transcript) | acting.

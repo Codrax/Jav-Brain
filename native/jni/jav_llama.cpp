@@ -1,0 +1,242 @@
+// JNI wrapper around llama.cpp for the Jav brain (jav.brain.LlamaNative).
+//
+// One model + one context per handle, one conversation at a time (sequence 0). The prompt is split in a
+// "prefix" (system prompt: persona, rules, devices, examples) and a "suffix" (conversation + new transcript).
+// Two model states are kept in RAM:
+//   1. after the prefix (valid while the system prompt doesn't change),
+//   2. after the last request's whole prompt: the next request usually starts with that text (same
+//      conversation + the assistant's answer + a new transcript), so only the new part is processed.
+// Restoring snapshots (instead of trimming the KV cache) also works for hybrid/recurrent models like Qwen3.5.
+#include <jni.h>
+#include <llama.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Jav {
+    llama_model * model = nullptr;
+    llama_context * ctx = nullptr;
+    const llama_vocab * vocab = nullptr;
+    std::string prefix;              // text of the cached prefix
+    std::vector<uint8_t> state;      // sequence 0 after the prefix
+    int prefix_tokens = 0;
+    std::string conv;                // suffix text of the last request (after `prefix`)
+    std::vector<uint8_t> conv_state; // sequence 0 after prefix + conv
+    int conv_tokens = 0;             // positions used by prefix + conv
+};
+
+long long now_ms() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+std::string jstr(JNIEnv * env, jstring s) {
+    if (!s) return {};
+    // GetStringUTFChars gives "modified UTF-8"; get the bytes of a real UTF-8 encoding instead.
+    jclass cls = env->GetObjectClass(s);
+    jmethodID getBytes = env->GetMethodID(cls, "getBytes", "(Ljava/lang/String;)[B");
+    jstring enc = env->NewStringUTF("UTF-8");
+    auto arr = (jbyteArray) env->CallObjectMethod(s, getBytes, enc);
+    jsize n = env->GetArrayLength(arr);
+    std::string out(n, '\0');
+    env->GetByteArrayRegion(arr, 0, n, reinterpret_cast<jbyte *>(&out[0]));
+    env->DeleteLocalRef(arr); env->DeleteLocalRef(enc); env->DeleteLocalRef(cls);
+    return out;
+}
+
+jstring utf8(JNIEnv * env, const std::string & s) {
+    jbyteArray arr = env->NewByteArray((jsize) s.size());
+    env->SetByteArrayRegion(arr, 0, (jsize) s.size(), reinterpret_cast<const jbyte *>(s.data()));
+    jclass strCls = env->FindClass("java/lang/String");
+    jmethodID ctor = env->GetMethodID(strCls, "<init>", "([BLjava/lang/String;)V");
+    jstring enc = env->NewStringUTF("UTF-8");
+    auto out = (jstring) env->NewObject(strCls, ctor, arr, enc);
+    env->DeleteLocalRef(arr); env->DeleteLocalRef(enc); env->DeleteLocalRef(strCls);
+    return out;
+}
+
+std::string esc(const std::string & s) {
+    std::string o;
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); o += b; } else o += (char) c;
+        }
+    }
+    return o;
+}
+
+std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string & text, bool add_special) {
+    int n = -llama_tokenize(vocab, text.data(), (int32_t) text.size(), nullptr, 0, add_special, true);
+    std::vector<llama_token> toks(n);
+    if (n > 0 && llama_tokenize(vocab, text.data(), (int32_t) text.size(), toks.data(), n, add_special, true) < 0) toks.clear();
+    return toks;
+}
+
+// Feeds tokens in batches of n_batch. Returns false on error.
+bool feed(Jav * j, std::vector<llama_token> & toks) {
+    const int nb = (int) llama_n_batch(j->ctx);
+    for (size_t i = 0; i < toks.size(); i += nb) {
+        int n = (int) std::min(toks.size() - i, (size_t) nb);
+        if (llama_decode(j->ctx, llama_batch_get_one(toks.data() + i, n)) != 0) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT jlong JNICALL Java_jav_brain_LlamaNative_init(JNIEnv * env, jobject, jstring jpath, jint nCtx, jint nThreads) {
+    static bool backend = false;
+    if (!backend) { llama_backend_init(); backend = true; }
+    std::string path = jstr(env, jpath);
+    auto mp = llama_model_default_params();
+    llama_model * model = llama_model_load_from_file(path.c_str(), mp);
+    if (!model) return 0;
+    auto cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) nCtx;
+    cp.n_batch = 512;
+    cp.n_ubatch = 512;
+    cp.n_seq_max = 1;
+    cp.n_threads = nThreads;
+    cp.n_threads_batch = nThreads;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) { llama_model_free(model); return 0; }
+    auto * j = new Jav();
+    j->model = model; j->ctx = ctx; j->vocab = llama_model_get_vocab(model);
+    return reinterpret_cast<jlong>(j);
+}
+
+JNIEXPORT void JNICALL Java_jav_brain_LlamaNative_free(JNIEnv *, jobject, jlong h) {
+    auto * j = reinterpret_cast<Jav *>(h);
+    if (!j) return;
+    llama_free(j->ctx);
+    llama_model_free(j->model);
+    delete j;
+}
+
+JNIEXPORT jstring JNICALL Java_jav_brain_LlamaNative_systemInfo(JNIEnv * env, jobject) {
+    return env->NewStringUTF(llama_print_system_info());
+}
+
+/**
+ * Generates a reply. Returns JSON:
+ *   {"text","promptTokens","prefixTokens","prefixCached","promptMs","genTokens","genMs","stopped","error"}
+ * callback: object with `boolean onPiece(byte[] utf8)`; return false to stop.
+ */
+JNIEXPORT jstring JNICALL Java_jav_brain_LlamaNative_complete(
+        JNIEnv * env, jobject, jlong h, jstring jprefix, jstring jsuffix, jstring jgrammar,
+        jint maxTokens, jfloat temperature, jobject callback) {
+    auto * j = reinterpret_cast<Jav *>(h);
+    std::string prefix = jstr(env, jprefix), suffix = jstr(env, jsuffix), grammar = jstr(env, jgrammar);
+    jclass cbCls = env->GetObjectClass(callback);
+    jmethodID onPiece = env->GetMethodID(cbCls, "onPiece", "([B)Z");
+
+    std::string err, text;
+    int promptTokens = 0, genTokens = 0;
+    bool cached = false, stopped = false;
+    long long t0 = now_ms(), tPrompt = 0, tGen = 0;
+    llama_memory_t mem = llama_get_memory(j->ctx);
+
+    // 1. Restore the longest cached state that the prompt starts with.
+    int cache = 0, n_past = 0;
+    std::string rest = suffix;
+    auto restore = [&](std::vector<uint8_t> & st) {
+        llama_memory_clear(mem, true);
+        if (llama_state_seq_set_data(j->ctx, st.data(), st.size(), 0) == 0) { st.clear(); return false; }
+        return true;
+    };
+    if (!j->conv_state.empty() && prefix == j->prefix && suffix.compare(0, j->conv.size(), j->conv) == 0 && restore(j->conv_state)) {
+        cache = 2; n_past = j->conv_tokens; rest = suffix.substr(j->conv.size());
+    } else if (!j->state.empty() && prefix == j->prefix && restore(j->state)) {
+        cache = 1; n_past = j->prefix_tokens;
+    } else {
+        llama_memory_clear(mem, true);
+        j->conv_state.clear(); j->conv.clear();
+        auto toks = tokenize(j->vocab, prefix, llama_vocab_get_add_bos(j->vocab));
+        if (!feed(j, toks)) err = "prefix decode failed";
+        else {
+            j->prefix = prefix;
+            j->prefix_tokens = n_past = (int) toks.size();
+            j->state.resize(llama_state_seq_get_size(j->ctx, 0));
+            j->state.resize(llama_state_seq_get_data(j->ctx, j->state.data(), j->state.size(), 0));
+            promptTokens += (int) toks.size();
+        }
+    }
+    cached = cache > 0;
+
+    // 2. The new part of the prompt; then remember the state after it for the next request.
+    if (err.empty() && !rest.empty()) {
+        auto toks = tokenize(j->vocab, rest, false);
+        promptTokens += (int) toks.size();
+        if (n_past + (int) toks.size() + maxTokens > (int) llama_n_ctx(j->ctx)) err = "prompt too long for the context window";
+        else if (!feed(j, toks)) err = "prompt decode failed";
+        else n_past += (int) toks.size();
+    }
+    if (err.empty() && !suffix.empty()) {
+        j->conv = suffix;
+        j->conv_tokens = n_past;
+        j->conv_state.resize(llama_state_seq_get_size(j->ctx, 0));
+        j->conv_state.resize(llama_state_seq_get_data(j->ctx, j->conv_state.data(), j->conv_state.size(), 0));
+    }
+    tPrompt = now_ms() - t0;
+
+    // 3. Generate.
+    if (err.empty()) {
+        auto sp = llama_sampler_chain_default_params();
+        llama_sampler * chain = llama_sampler_chain_init(sp);
+        if (!grammar.empty()) {
+            llama_sampler * g = llama_sampler_init_grammar(j->vocab, grammar.c_str(), "root");
+            if (!g) err = "grammar did not parse";
+            else llama_sampler_chain_add(chain, g);
+        }
+        if (temperature <= 0.0f) llama_sampler_chain_add(chain, llama_sampler_init_greedy());
+        else {
+            llama_sampler_chain_add(chain, llama_sampler_init_temp(temperature));
+            llama_sampler_chain_add(chain, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+        }
+        long long t1 = now_ms();
+        char buf[256];
+        while (err.empty() && genTokens < maxTokens && n_past + genTokens < (int) llama_n_ctx(j->ctx)) {
+            llama_token id = llama_sampler_sample(chain, j->ctx, -1);
+            if (llama_vocab_is_eog(j->vocab, id)) break;
+            int n = llama_token_to_piece(j->vocab, id, buf, sizeof buf, 0, false);
+            genTokens++;
+            if (n > 0) {
+                text.append(buf, n);
+                jbyteArray arr = env->NewByteArray(n);
+                env->SetByteArrayRegion(arr, 0, n, reinterpret_cast<jbyte *>(buf));
+                jboolean go = env->CallBooleanMethod(callback, onPiece, arr);
+                env->DeleteLocalRef(arr);
+                if (env->ExceptionCheck()) { env->ExceptionClear(); err = "callback threw"; break; }
+                if (!go) { stopped = true; break; }
+            }
+            if (llama_decode(j->ctx, llama_batch_get_one(&id, 1)) != 0) { err = "decode failed while generating"; break; }
+        }
+        tGen = now_ms() - t1;
+        llama_sampler_free(chain);
+    }
+
+    std::string json = "{\"text\":\"" + esc(text) + "\",\"promptTokens\":" + std::to_string(promptTokens) +
+        ",\"prefixTokens\":" + std::to_string(j->prefix_tokens) + ",\"prefixCached\":" + (cached ? "true" : "false") +
+        ",\"cache\":" + std::to_string(cache) + ",\"cachedTokens\":" + std::to_string(cache == 2 ? j->conv_tokens : cache == 1 ? j->prefix_tokens : 0) +
+        ",\"stateBytes\":" + std::to_string(j->state.size() + j->conv_state.size()) +
+        ",\"promptMs\":" + std::to_string(tPrompt) + ",\"genTokens\":" + std::to_string(genTokens) +
+        ",\"genMs\":" + std::to_string(tGen) + ",\"stopped\":" + (stopped ? "true" : "false") +
+        (err.empty() ? "" : ",\"error\":\"" + esc(err) + "\"") + "}";
+    env->DeleteLocalRef(cbCls);
+    return utf8(env, json);
+}
+
+}  // extern "C"

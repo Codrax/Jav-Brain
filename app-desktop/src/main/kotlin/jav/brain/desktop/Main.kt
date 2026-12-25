@@ -1,0 +1,209 @@
+package jav.brain.desktop
+
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import jav.brain.ActionOutcome
+import jav.brain.BrainConfig
+import jav.brain.BrainJson
+import jav.brain.BrainServer
+import jav.brain.CapClient
+import jav.brain.DefaultKnowledge
+import jav.brain.DeviceGateway
+import jav.brain.DeviceInfo
+import jav.brain.HttpOutput
+import jav.brain.HttpSessionControl
+import jav.brain.Knowledge
+import jav.brain.LocalLlm
+import jav.brain.LogLevel
+import jav.brain.MultiOutput
+import jav.brain.OpenAiLlm
+import jav.brain.OutputDirective
+import jav.brain.OutputSink
+import jav.brain.ProxyKnowledge
+import jav.brain.StaticKnowledge
+import jav.brain.Supervisor
+import jav.brain.debugui.BrainDebugScreen
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import java.io.File
+import java.net.InetAddress
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.system.exitProcess
+
+private const val USAGE = """
+Jav brain: reads what the VPU hears, decides whether it was meant for Jav, acts through the proxy, says things.
+
+  --debug-ui             open the realtime debug window
+  --config <file>        JSON config (default: ./brain-config.json if present)
+  --models <dir>         model folder (default: ./models)
+  --model <file>         local GGUF (relative to --models, or absolute)
+  --openai <url> --name <model> [--key <k>]   use an OpenAI-compatible server instead (Ollama: http://127.0.0.1:11434/v1)
+  --cap <url> --cap-password <pw> [--cap-pin <fp>]   the proxy (device actions + knowledge)
+  --port <port>          API port (7740)
+  --say "<text>"         decide on one utterance, print the turn as JSON, exit (actions run!)
+  --bench <file>         one transcript per line: decide on each (no actions run), JSON lines with timings
+  --fake-devices         pretend a PC and a phone are connected (prompt testing without a proxy)
+  --no-speak             don't use the system voice
+  --render-png <file>    after 6 s, render the debug UI offscreen to a PNG and exit
+"""
+
+private val FAKE_DEVICES = listOf(
+    DeviceInfo("pc", "PC", "linux", true, emptyList(), listOf("info.get", "notify.show", "browser.open", "launch.app", "launch.open",
+        "clipboard.get", "clipboard.set", "media.key", "media.volume", "process.run", "filesystem.list", "filesystem.write",
+        "input.text", "input.key", "window.focus", "window.desktop", "window.minimize", "window.maximize", "lock.screen")),
+    DeviceInfo("phone", "Phone", "android", true, emptyList(), listOf("info.get", "notify.show", "browser.open", "launch.app",
+        "clipboard.set", "media.key", "media.volume", "torch.set", "android-contacts.search", "android-call.dial", "android-message.send")),
+)
+
+/** For --bench / --fake-devices: knows devices, does nothing. */
+private class DryGateway(private val real: DeviceGateway?) : DeviceGateway {
+    override suspend fun devices() = real?.devices() ?: FAKE_DEVICES
+    override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long) =
+        ActionOutcome("", action, true, buildJsonObject { put("dryRun", JsonPrimitive(true)) })
+}
+
+fun main(args: Array<String>) {
+    val opts = parseArgs(args)
+    if ("help" in opts) { println(USAGE.trimIndent()); return }
+
+    val configFile = File(opts["config"] ?: "brain-config.json")
+    var config = if (configFile.isFile) BrainJson.decodeFromString(BrainConfig.serializer(), configFile.readText()) else BrainConfig()
+    if (config.deviceId.isBlank()) config = config.copy(deviceId = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("desktop"))
+    opts["port"]?.toIntOrNull()?.let { config = config.copy(listenPort = it) }
+    opts["model"]?.let { config = config.copy(model = config.model.copy(kind = "local", path = it)) }
+    opts["openai"]?.let { config = config.copy(model = config.model.copy(kind = "openai", url = it, name = opts["name"] ?: config.model.name, apiKey = opts["key"] ?: config.model.apiKey)) }
+    opts["cap"]?.let { config = config.copy(capUrl = it) }
+    opts["cap-password"]?.let { config = config.copy(capPassword = it) }
+    opts["cap-pin"]?.let { config = config.copy(capFingerprint = it) }
+    if ("no-speak" in opts || "bench" in opts || "say" in opts) config = config.copy(speakLocally = false)
+
+    val modelDir = File(opts["models"] ?: "models")
+    val startup = mutableListOf<String>()
+    val llm = when (config.model.kind) {
+        "openai" -> OpenAiLlm(config.model, System::currentTimeMillis)
+        else -> {
+            val f = File(config.model.path).let { if (it.isAbsolute) it else File(modelDir, config.model.path) }
+            LocalLlm.open(f.absolutePath, config.model.contextSize, config.model.threads) { startup += it }
+        }
+    }
+
+    lateinit var brain: Supervisor
+    val cap = if (config.capUrl.isNotBlank()) CapClient(config.capUrl, config.capPassword, config.capFingerprint) { fp ->
+        brain.log(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run. Pin it: \"capFingerprint\": \"$fp\"")
+    } else null
+    val dry = "bench" in opts || "fake-devices" in opts
+    val gateway: DeviceGateway? = if (dry) DryGateway(if ("fake-devices" in opts) null else cap) else cap
+    val cacheFile = File(configFile.absoluteFile.parentFile, "brain-knowledge.json")
+    val fallback = DefaultKnowledge.of(config)
+    val knowledge = if (cap != null && config.knowledgeSync) ProxyKnowledge(
+        { cap }, config.knowledgeTimeoutMs,
+        runCatching { BrainJson.decodeFromString(Knowledge.serializer(), cacheFile.readText()).copy(source = "cache") }.getOrNull(),
+        fallback, { k -> runCatching { cacheFile.writeText(BrainJson.encodeToString(Knowledge.serializer(), k)) } },
+        { brain.log(LogLevel.INFO, it) },
+    ) else StaticKnowledge(fallback)
+    val session = if (config.vaControlUrl.isNotBlank() && !dry) HttpSessionControl(config.vaControlUrl, config.vaControlToken) else null
+
+    val sinks = mutableListOf<OutputSink>()
+    if (config.outputUrl.isNotBlank()) sinks += HttpOutput(config.outputUrl)
+    if (config.speakLocally) sinks += DesktopSpeaker({ s, e -> brain.onSpoke(s, e) }, { brain.log(LogLevel.WARN, it) })
+    val output = MultiOutput(sinks) { brain.log(LogLevel.WARN, it) }
+
+    val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
+    brain = Supervisor(config, llm, { gateway }, knowledge, { session }, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) })
+    startup.forEach { brain.log(LogLevel.DEBUG, it) }
+    if (!llm.ready) brain.log(LogLevel.ERROR, "model not ready: ${llm.name}")
+    brain.start()
+
+    opts["say"]?.let { text ->
+        runBlocking {
+            brain.refreshDevices(force = true)
+            brain.input(text)
+            val t = withTimeout(300_000) { while (brain.turns.value.firstOrNull()?.status?.let { it == "done" || it == "not for me" || it == "error" } != true) delay(20); brain.turns.value.first() }
+            println(BrainJson.encodeToString(jav.brain.Turn.serializer(), t))
+        }
+        exitProcess(0)
+    }
+
+    opts["bench"]?.let { path ->
+        runBlocking {
+            brain.refreshDevices(force = true)
+            brain.input("Jav, hi")   // warm-up: computes and caches the system prompt
+            waitTurns(brain, 1)
+            val first = brain.turns.value.first()
+            System.err.println("warm-up (system prompt ${first.promptTokens} tokens): ${first.promptMs} ms prompt, ${first.genMs} ms gen")
+            val lines = File(path).readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+            for ((i, line) in lines.withIndex()) {
+                // Bench inputs are transcripts, not typed text: go through the transcript path (addressing is decided).
+                brain.onEvent(jav.brain.BrainEvent("transcript", "bench", text = line.substringBefore(" ## ").trim()))
+                waitTurns(brain, i + 2)
+                val t = brain.turns.value.first()
+                println(buildJsonObject {
+                    put("input", JsonPrimitive(t.input)); put("expect", JsonPrimitive(line.substringAfter(" ## ", "")))
+                    put("status", JsonPrimitive(t.status)); put("raw", JsonPrimitive(t.raw))
+                    put("promptTokens", JsonPrimitive(t.promptTokens)); put("promptMs", JsonPrimitive(t.promptMs))
+                    put("genTokens", JsonPrimitive(t.genTokens)); put("genMs", JsonPrimitive(t.genMs)); put("totalMs", JsonPrimitive(t.totalMs)); put("cache", JsonPrimitive(t.cache ?: ""))
+                })
+            }
+        }
+        exitProcess(0)
+    }
+
+    val server = BrainServer(brain, { config.deviceId }, { config.authToken })
+    try { server.start(config.listenHost, config.listenPort) } catch (e: Exception) {
+        brain.log(LogLevel.ERROR, "brain API failed to start on port ${config.listenPort}: ${e.message}")
+    }
+    brain.log(LogLevel.INFO, "API on http://${config.listenHost}:${config.listenPort} · proxy ${config.capUrl.ifBlank { "off" }} · knowledge ${knowledge.description}")
+    Runtime.getRuntime().addShutdownHook(Thread { server.stop(); brain.close() })
+
+    opts["render-png"]?.let { out ->
+        Thread.sleep(6_000)
+        val scene = androidx.compose.ui.ImageComposeScene(820, 1200, androidx.compose.ui.unit.Density(1f)) { BrainDebugScreen(brain) }
+        scene.render(0)
+        val img = scene.render(1_000_000_000)
+        File(out).writeBytes(img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes)
+        println("Rendered $out")
+        exitProcess(0)
+    }
+
+    CoroutineScope(Dispatchers.Default).launch {
+        brain.logEvents.collect { e -> println("${LocalTime.now().toString().take(12)} ${e.level.name.padEnd(5)} ${e.message}") }
+    }
+    if ("debug-ui" in opts) {
+        application {
+            Window(onCloseRequest = ::exitApplication, title = "Jav · brain · debug", state = rememberWindowState(width = 820.dp, height = 1000.dp)) {
+                BrainDebugScreen(brain, onConfigChange = { c ->
+                    configFile.writeText(BrainJson.encodeToString(BrainConfig.serializer(), c))
+                    brain.log(LogLevel.WARN, "saved ${configFile.absolutePath}: restart the brain to apply")
+                })
+            }
+        }
+        exitProcess(0)
+    } else Thread.currentThread().join()
+}
+
+private suspend fun waitTurns(brain: Supervisor, n: Int) = withTimeout(600_000) {
+    while (brain.turns.value.size < n || brain.turns.value.first().status !in setOf("done", "not for me", "error", "dropped (empty transcript)")) delay(10)
+}
+
+private fun parseArgs(args: Array<String>): Map<String, String> {
+    val flags = setOf("debug-ui", "help", "fake-devices", "no-speak")
+    val out = mutableMapOf<String, String>()
+    var i = 0
+    while (i < args.size) {
+        val a = args[i].removePrefix("--")
+        if (a in flags || a == "h") { out[if (a == "h") "help" else a] = ""; i++ } else { out[a] = args.getOrElse(i + 1) { "" }; i += 2 }
+    }
+    return out
+}

@@ -1,0 +1,158 @@
+package jav.brain
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.security.MessageDigest
+import java.security.cert.X509Certificate
+import javax.net.ssl.X509TrustManager
+
+/**
+ * The brain as a client of the proxy (Jav-CAP PROTOCOL.md): log in, list devices + their actions, run actions,
+ * and sync knowledge by hash.
+ */
+class CapClient(
+    private val url: String, private val password: String, private val fingerprint: String,
+    private val onFirstUse: (String) -> Unit = {},
+) : DeviceGateway {
+    private val http = HttpClient(CIO) {
+        install(HttpTimeout) { requestTimeoutMillis = 65_000; connectTimeoutMillis = 3_000 }
+        expectSuccess = false
+        engine { https { trustManager = PinningTrustManager(fingerprint, onFirstUse) } }
+    }
+    @Volatile private var token: String? = null
+    @Volatile private var tokenExpires = 0L
+    val base = url.trimEnd('/')
+
+    private suspend fun auth(): String {
+        token?.let { if (System.currentTimeMillis() < tokenExpires - 60_000) return it }
+        val res = http.post("$base/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("password", JsonPrimitive(password)) }.toString())
+        }
+        val body = BrainJson.parseToJsonElement(res.bodyAsText()).jsonObject
+        if (res.status != HttpStatusCode.OK) error("proxy login: ${body["error"]?.jsonPrimitive?.content ?: res.status}")
+        token = body["token"]!!.jsonPrimitive.content
+        tokenExpires = body["expiresAt"]?.jsonPrimitive?.longOrNull ?: (System.currentTimeMillis() + 3_600_000)
+        return token!!
+    }
+
+    private suspend fun getJson(path: String): Pair<HttpStatusCode, String> {
+        val t = auth()
+        var res = http.get("$base$path") { header("Authorization", "Bearer $t") }
+        if (res.status == HttpStatusCode.Unauthorized) { token = null; res = http.get("$base$path") { header("Authorization", "Bearer ${auth()}") } }
+        return res.status to res.bodyAsText()
+    }
+
+    /** Connected devices with their usable actions. */
+    override suspend fun devices(): List<DeviceInfo> {
+        val (st, body) = getJson("/clients")
+        if (st != HttpStatusCode.OK) error("proxy /clients → $st")
+        return BrainJson.parseToJsonElement(body).jsonArray.map { e ->
+            val o = e.jsonObject
+            val uuid = o["uuid"]!!.jsonPrimitive.content
+            val connected = o["connected"]?.jsonPrimitive?.booleanOrNull == true
+            val actions = if (!connected) emptyList() else runCatching {
+                val (s2, b2) = getJson("/clients/$uuid/capabilities")
+                if (s2 != HttpStatusCode.OK) emptyList() else
+                    BrainJson.parseToJsonElement(b2).jsonObject["data"]!!.jsonObject["all"]!!.jsonArray.map { it.jsonObject }
+                        .filter { it["enabled"]?.jsonPrimitive?.booleanOrNull == true && it["available"]?.jsonPrimitive?.booleanOrNull == true }
+                        .flatMap { c -> c["actions"]!!.jsonArray.map { it.jsonPrimitive.content } }
+            }.getOrDefault(emptyList())
+            DeviceInfo(uuid, o["name"]!!.jsonPrimitive.content, o["platform"]?.jsonPrimitive?.content, connected,
+                (o["capabilities"] as? JsonArray)?.map { it.jsonPrimitive.content } ?: emptyList(), actions,
+                o["deviceName"]?.jsonPrimitive?.content)
+        }
+    }
+
+    override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+        val t = auth()
+        val res = http.post("$base/clients/$uuid/control") {
+            header("Authorization", "Bearer $t")
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("action", JsonPrimitive(action)); put("args", args); put("timeoutMs", JsonPrimitive(timeoutMs)) }.toString())
+        }
+        val o = runCatching { BrainJson.parseToJsonElement(res.bodyAsText()).jsonObject }.getOrNull()
+        val ok = o?.get("ok")?.jsonPrimitive?.booleanOrNull == true
+        return ActionOutcome("", action, ok, o?.get("data") as? JsonObject, if (ok) null else (o?.get("error")?.jsonPrimitive?.content ?: "proxy: ${res.status}"))
+    }
+
+    /**
+     * Knowledge sync: sends the hash the brain has. 304 → unchanged (returns null); 200 → the new version.
+     * Throws if the proxy has no knowledge server linked (404) or is unreachable.
+     */
+    suspend fun knowledge(haveHash: String): Knowledge? {
+        val (st, body) = getJson("/knowledge?hash=" + java.net.URLEncoder.encode(haveHash, Charsets.UTF_8))
+        return when (st) {
+            HttpStatusCode.NotModified -> null
+            HttpStatusCode.OK -> BrainJson.decodeFromString(Knowledge.serializer(), body).copy(source = "proxy")
+            HttpStatusCode.NotFound -> error("no knowledge server linked to the proxy")
+            else -> error("proxy /knowledge → $st")
+        }
+    }
+
+    override fun close() = http.close()
+}
+
+/**
+ * The proxy's certificate is self-signed: it's checked against the pinned SHA-256 fingerprint (capFingerprint).
+ * Without a pin, the first certificate seen is trusted for the rest of the run (and reported, to be pinned).
+ */
+private class PinningTrustManager(pin: String, private val onFirstUse: (String) -> Unit) : X509TrustManager {
+    @Volatile private var want = pin.uppercase().replace(" ", "")
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+    override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String?) {
+        val got = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded).joinToString(":") { "%02X".format(it) }
+        if (want.isEmpty()) { want = got; onFirstUse(got); return }
+        if (got != want) throw java.security.cert.CertificateException("proxy certificate $got doesn't match the pinned $want")
+    }
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+}
+
+/** Knowledge from the proxy, checked by hash on every prompt; the last good copy is kept (and persisted by [save]). */
+class ProxyKnowledge(
+    private val cap: () -> CapClient?,
+    private val timeoutMs: Long,
+    initial: Knowledge?,
+    private val fallback: Knowledge,
+    private val save: (Knowledge) -> Unit,
+    private val log: (String) -> Unit,
+) : KnowledgeSource {
+    @Volatile private var have: Knowledge? = initial
+    @Volatile var lastCheck: String = "not checked yet"
+        private set
+    override val description get() = have?.let { "synced ${it.hash.take(10)} · $lastCheck" } ?: "built-in personality · $lastCheck"
+
+    override suspend fun current(): Knowledge {
+        val c = cap() ?: return have ?: fallback
+        try {
+            val fresh = kotlinx.coroutines.withTimeout(timeoutMs) { c.knowledge(have?.hash ?: "") }
+            if (fresh != null) {
+                have = fresh; save(fresh)
+                log("knowledge updated: ${fresh.hash.take(12)} (${fresh.facts.size} facts)")
+            }
+            lastCheck = "ok"
+        } catch (e: Exception) {
+            lastCheck = e.message?.take(80) ?: "unreachable"
+        }
+        val k = have ?: return fallback
+        return if (k.personality.isBlank()) k.copy(personality = fallback.personality) else k
+    }
+}

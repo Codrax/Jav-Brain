@@ -1,0 +1,11 @@
+# One transcript per line. " ## " + what should happen (for reading the results).
+Jav, open YouTube on my PC. ## addressed, browser.open youtube on PC
+Can you pass me the salt? ## not addressed (said to someone else)
+Jav what time is it? ## addressed, say the time, no actions
+Java is such a verbose language honestly. ## not addressed
+Javy turn the volume down a bit on the phone. ## addressed, media.volume on Phone
+I told Mark we'd be there at eight. ## not addressed
+Jarvis, lock my computer. ## addressed, lock.screen on PC
+Jav, what's the battery on my phone? ## addressed, info.get Phone, wait_results
+Yo, can you change this song, Jav? ## addressed, media.key next
+Thanks Jav, that's all. ## addressed, short reply, then end
