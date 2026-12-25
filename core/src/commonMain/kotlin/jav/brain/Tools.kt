@@ -85,6 +85,13 @@ object ActionHints {
      * destructive commands from a possibly misheard sentence (the 4B improvised `process.run "dial …"` when
      * calls were off). Those stay available to clients that call the proxy directly.
      */
+    /** Actions that only read something: their result has to be told to the owner (another step reads it). */
+    val reads = setOf(
+        "info.get", "media.info", "android-contacts.search", "android-message.list", "clipboard.get",
+        "filesystem.list", "filesystem.stat", "process.list", "window.list", "launch.list", "knowledge.list",
+        "services.list", "services.status",
+    )
+
     val hidden = setOf(
         "filesystem.read", "screenshot.take", "process.list", "services.list", "window.list", "launch.list",
         "process.run", "process.kill", "filesystem.delete", "filesystem.write", "android-install.apk",

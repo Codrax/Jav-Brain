@@ -322,8 +322,12 @@ class Supervisor(
             steps += Step(n, d.reasoning, d.say, d.actions, results, d.possible, d.then, clock() - stepStart)
             val failed = results.filter { !it.ok }
             anyFailed = anyFailed || failed.isNotEmpty()
-            // Another step if the model asked for one, or something failed and it hasn't explained it yet.
-            val again = d.then == "continue" || failed.isNotEmpty()
+            // Another step if the model asked for one, if something failed and it hasn't explained it yet, or if it read
+            // something / only said a progress line ("Checking the current song.") and then forgot to answer.
+            val unanswered = d.then != "continue" && results.isNotEmpty() &&
+                (results.any { it.ok && it.action in ActionHints.reads } || PROGRESS.containsMatchIn(d.say))
+            if (unanswered) log(LogLevel.DEBUG, "step $n read something but didn't answer: one more step")
+            val again = d.then == "continue" || failed.isNotEmpty() || unanswered
             if (!again) break
             if (n >= config.maxSteps) {
                 say(u.sessionId, if (anyFailed) "Sorry, I couldn't get that done." else "Sorry, that's taking too many steps. Let's try it another way.")
@@ -336,6 +340,7 @@ class Supervisor(
                 "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data).take(700) else "FAILED: ${r.error}"
             }) + when {
                 failed.isNotEmpty() -> "\nSomething failed. Try another way if there is one, else tell the owner in one short sentence what didn't work and why."
+                unanswered -> "\nYou haven't told the owner the result yet: answer now, from these results."
                 else -> "\nNext step, or the final answer."
             })
             val next = decide(null, listOf(res), early)
@@ -548,6 +553,7 @@ class Supervisor(
         }
         return out
     }
+    private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
     private val CLOSE_WORDS = Regex("""\b(close|quit|exit|kill|shut|stop)\b""", RegexOption.IGNORE_CASE)
     private val CLOSING = Regex("""\b(that'?s (all|it)|thanks?\b.*\b(all|it)|thank you\b.*\b(all|it)|bye|goodbye|good night|never ?mind|forget it|stop listening|go to sleep|we'?re done|i'?m done|nothing else|that will be all)\b""", RegexOption.IGNORE_CASE)
     private val CLAIM = Regex("""^\W*(ok(ay)?|sure|alright|got it)?\W*(i'?m |i am |i'll |i will )?(calling|dialing|checking|looking|searching|finding|getting|fetching|reading|showing|trying|try|retrying|opening|turning|sending|texting|locking|playing|starting|launching|setting|switching|closing|muting|unmuting|skipping|pausing|lowering|raising|moving|typing|taking|shutting|rebooting|restarting|installing|copying|writing|creating|deleting)\b""", RegexOption.IGNORE_CASE)

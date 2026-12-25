@@ -392,3 +392,22 @@ class BrainNetworkTest {
         assertEquals("peer", b.turns.value.first().source)
     }
 }
+
+class UnansweredReadTest {
+    @Test fun aReadWithoutAnAnswerGetsAnotherStep() = runBlocking {
+        val gw = FakeGateway(); val out = FakeOutput()
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:"))
+                """{"addressed":true,"reasoning":"The result says battery 81.","intent":"battery","possible":true,"then":"listen","say":"Your PC reports 81 percent.","actions":[]}"""
+            // Forgets "continue" after a read, and only says a progress line.
+            else """{"addressed":true,"reasoning":"Need the info.","intent":"battery","possible":true,"then":"listen","say":"Checking your PC.","actions":[{"device":"PC","action":"info.get","args":{}}]}"""
+        }
+        val b = Supervisor(BrainConfig(), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, what's my battery?"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(listOf("Checking your PC.", "Your PC reports 81 percent."), out.said)
+        assertEquals(2, b.turns.value.first().steps.size)
+        assertTrue(llm.prompts.last().messages.last().content.contains("haven't told the owner the result yet"))
+    }
+}
