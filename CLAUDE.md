@@ -12,7 +12,8 @@ core/            KMP (jvm + android). No UI.
   src/jvmShared    plain folder compiled into jvmMain AND androidMain: LlamaNative + LocalLlm (JNI), CapClient + ProxyKnowledge
 native/          CMakeLists.txt + jni/jav_llama.cpp; llama.cpp is a submodule pinned to b13709
 debug-ui/        BrainDebugScreen (Dashboard / Settings / Logs via DebugTabs), config editor
-app-desktop/     CLI + --debug-ui, --say, --bench, --fake-devices, --render-png; DesktopSpeaker (spd-say / System.Speech)
+app-desktop/     CLI + --debug-ui, --say, --bench, --fake-devices, --render-png; DesktopSpeaker (spd-say / System.Speech,
+                 never blocks: `spd-say -w` returns 45–50 s late on the owner's PC, speech end is estimated)
 app-android/     BrainService (FGS) + BrainHolder; AndroidSpeaker (system TTS); debug = DebugActivity, release = LauncherActivity
 models/          GGUF, not committed (scripts/fetch-models.sh). bench/ test utterances.
 ```
