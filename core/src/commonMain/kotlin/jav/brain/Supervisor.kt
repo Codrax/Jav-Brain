@@ -215,7 +215,7 @@ class Supervisor(
             _state.value = "idle"
             return
         }
-        var d: Decision = guard(first)
+        var d: Decision = guard(first, heard = text)
         lastActivity = clock()
         if (!d.addressed) {
             // Kept in the conversation: context for what comes next, and the prompt stays cached.
@@ -410,7 +410,14 @@ class Supervisor(
      * Small models sometimes say "Calling 0712…" with no action at all. Catch claims of doing something that
      * aren't backed by an action, and say the truth instead. Also: nothing to wait for without actions.
      */
-    private fun guard(d: Decision, afterResults: Boolean = false): Decision {
+    private fun guard(d: Decision, afterResults: Boolean = false, heard: String? = null): Decision {
+        // Asked to close / quit something, the model must not open it instead (it did, with no close action).
+        if (heard != null && CLOSE_WORDS.containsMatchIn(heard) && d.actions.any { it.action == "launch.app" || it.action == "browser.open" }) {
+            log(LogLevel.WARN, "asked to close, the model wanted to open: dropped")
+            val canClose = _devices.value.any { dev -> dev.actions.any { it == "launch.close" || it == "window.close" } }
+            return d.copy(actions = emptyList(), then = "listen",
+                say = if (canClose) "Sorry, I got that wrong. Which app should I close, and on which device?" else "I can't close apps on that device.")
+        }
         if (!d.addressed || d.actions.isNotEmpty()) return d
         var out = d
         if (d.then == "wait_results") out = out.copy(then = "listen")
@@ -420,6 +427,7 @@ class Supervisor(
         }
         return out
     }
+    private val CLOSE_WORDS = Regex("""\b(close|quit|exit|kill|shut|stop)\b""", RegexOption.IGNORE_CASE)
     private val CLOSING = Regex("""\b(that'?s (all|it)|thanks?\b.*\b(all|it)|thank you\b.*\b(all|it)|bye|goodbye|good night|never ?mind|forget it|stop listening|go to sleep|we'?re done|i'?m done|nothing else|that will be all)\b""", RegexOption.IGNORE_CASE)
     private val CLAIM = Regex("""^\W*(ok(ay)?|sure|alright|got it)?\W*(i'?m |i am |i'll |i will )?(calling|dialing|checking|looking|searching|finding|getting|fetching|reading|showing|trying|try|retrying|opening|turning|sending|texting|locking|playing|starting|launching|setting|switching|closing|muting|unmuting|skipping|pausing|lowering|raising|moving|typing|taking|shutting|rebooting|restarting|installing|copying|writing|creating|deleting)\b""", RegexOption.IGNORE_CASE)
 

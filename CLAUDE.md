@@ -48,6 +48,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   Letter counting fails on all of them.
 - A failed action is always said out loud: one short extra model round with the error (no retries allowed),
   else "Sorry, that didn't work: <error>". `launch.app` args are grammar-constrained to `{name}`.
+- The grammar always allows `actions: []`, so a missing capability can be said; the 4B still reached for the
+  nearest action (opened an app when told to close it). Guard: close/quit/kill words + an open action → dropped.
 - Claims without actions ("Calling…", "Checking…", "I'll try again") are replaced in code (Supervisor.guard).
 - The model never sees shell, file write/delete, package or service changes (ActionHints.hidden): a 4B
   improvised `process.run "dial …"`. Clients calling the proxy directly still can.

@@ -54,6 +54,12 @@ object PromptBuilder {
         if (any != null) ex("skip this song, Jav", """{"addressed": true, "say": "", "actions": [{"device": "$any", "action": "media.key", "args": {"key": "next"}}], "then": "listen"}""")
         // No "I can't" examples: a small model over-applies them and refuses what it can do. Claims of
         // actions that aren't there are caught in code (Supervisor.guard).
+        val closer = usable.firstOrNull { "launch.close" in it.actions }?.let { it.name to "launch.close" }
+            ?: usable.firstOrNull { "window.close" in it.actions }?.let { it.name to "window.close" }
+        if (closer != null) ex("close Spotify, Jav", """{"addressed": true, "say": "Closing Spotify.", "actions": [{"device": "${closer.first}", "action": "${closer.second}", "args": {"${if (closer.second == "window.close") "match" else "name"}": "Spotify"}}], "then": "listen"}""")
+        usable.firstOrNull { "android-call.dial" in it.actions }?.let { ph ->
+            ex("Jav, call Alex", """{"addressed": true, "say": "Calling Alex.", "actions": [{"device": "${ph.name}", "action": "android-call.dial", "args": {"to": "Alex"}}], "then": "listen"}""")
+        }
         ex("Jav, how far is the moon?", """{"addressed": true, "say": "About 384 thousand kilometres, roughly thirty Earths side by side.", "actions": [], "then": "listen"}""")
         ex("what did I ask you before? (after you opened YouTube)", """{"addressed": true, "say": "You asked me to open YouTube.", "actions": [], "then": "listen"}""")
         ex("thanks Jav, that's all", """{"addressed": true, "say": "You're welcome!", "actions": [], "then": "end"}""")

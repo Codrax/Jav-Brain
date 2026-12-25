@@ -29,6 +29,10 @@ object ActionHints {
     /** Arguments that must be exactly these string keys, in this order (the device also takes others). */
     val stringArgs: Map<String, List<String>> = mapOf(
         "launch.app" to listOf("name"),
+        "launch.close" to listOf("name"),
+        "window.close" to listOf("match"),
+        "android-call.dial" to listOf("to"),
+        "android-message.send" to listOf("to", "text"),
     )
 
     val enums: Map<String, Pair<String, List<String>>> = mapOf(
@@ -58,8 +62,13 @@ object ActionHints {
         "lock.screen" to "", "poweroff.now" to "", "reboot.now" to "",
         "services.list" to "", "services.status" to "name", "services.control" to "name, op: start|stop|restart",
         "packages.install" to "package", "packages.remove" to "package", "packages.upgrade" to "",
-        "android-contacts.search" to "query", "android-call.dial" to "number", "android-call.end" to "",
-        "android-message.send" to "to, text", "android-message.list" to "",
+        "android-contacts.search" to "query: a name, empty = all -> names and numbers",
+        "android-call.dial" to "to: the contact's name as said (e.g. Alex) or a number; names are looked up in the contacts",
+        "android-call.end" to "",
+        "android-message.send" to "to: contact name or number, text",
+        "android-message.list" to "",
+        "launch.close" to "name: the app to close",
+        "window.close" to "match: the app or window to close",
         "android-install.uninstall" to "package",
     )
     /** Too heavy or useless for a voice assistant to pick by itself. */
