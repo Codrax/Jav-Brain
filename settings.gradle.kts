@@ -22,4 +22,4 @@ dependencyResolutionManagement {
 // A brain links to the proxy as a device (capability "ai"), with the device module's link + engine: ../Jav-DCM.
 includeBuild("../Jav-DCM")
 
-include(":core", ":debug-ui", ":app-desktop", ":app-android")
+include(":core", ":debug-ui", ":app-desktop", ":app-android", ":android-host")

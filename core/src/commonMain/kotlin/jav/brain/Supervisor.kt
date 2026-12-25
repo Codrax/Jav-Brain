@@ -117,6 +117,12 @@ class Supervisor(
     /** Other Javs online: devices of the proxy with the "ai" capability. */
     val peers: List<String> get() = _devices.value.filter { it.kind == "Jav" && it.connected }.map { it.name }
 
+    /**
+     * Runs one action on a device of the proxy for the host app (not the model): the Customize page saves
+     * personality and facts with knowledge.set on the knowledge server. Null when there's no proxy.
+     */
+    suspend fun control(uuid: String, action: String, args: JsonObject): ActionOutcome? = gateway()?.control(uuid, action, args)
+
     /** A message from another Jav (its ai.tell, through the proxy): becomes input, always for this Jav. */
     fun onPeerMessage(fromName: String, text: String) {
         log(LogLevel.INFO, "message from $fromName: \"$text\"")

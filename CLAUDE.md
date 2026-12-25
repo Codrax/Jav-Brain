@@ -9,11 +9,13 @@ core/            KMP (jvm + android). No UI.
   src/commonMain   BrainConfig, Protocol, Supervisor (the loop), PromptBuilder (prompt + GBNF grammar + parser),
                    Llm (interface, ChatML), OpenAiLlm, Ports (DeviceGateway / SessionControl / OutputSink),
                    Knowledge, Tools (DeviceInfo, action arg hints), Readable (results for the model), BrainServer
-  src/jvmShared    plain folder compiled into jvmMain AND androidMain: LlamaNative + LocalLlm (JNI), CapClient + ProxyKnowledge
+  src/jvmShared    plain folder compiled into jvmMain AND androidMain: LlamaNative + LocalLlm (JNI), CapClient + ProxyKnowledge,
+                   BrainLink (this Jav as a proxy device), BrainRuntime (the wiring every host uses: proxy, link, knowledge, server)
 native/          CMakeLists.txt + jni/jav_llama.cpp; llama.cpp is a submodule pinned to b13709
 debug-ui/        BrainDebugScreen (Dashboard / Settings / Logs via DebugTabs), config editor
 app-desktop/     CLI + --debug-ui, --say, --bench, --fake-devices, --render-png
-app-android/     BrainService (FGS) + BrainHolder; debug = DebugActivity, release = LauncherActivity
+android-host/    Android library: BrainHolder, the native build (NDK, NPU), used by app-android and the Javy app
+app-android/     BrainService (FGS) on top of android-host; debug = DebugActivity, release = LauncherActivity
 models/          GGUF, not committed (scripts/fetch-models.sh). bench/ test utterances.
 ```
 
@@ -118,6 +120,9 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   directives (`outputUrl`, `/outputs`); speaking is the output module's job, built later.
 - Ports: brain 7740 (HTTP API + `/vpu` WebSocket: the VPU connects, sends its events, gets extend / end back).
   VPU 7710, proxy 7720. The brain has no voice activation URL: session commands go back through the VPU.
+
+- `gender` ("", male, female, neutral) adds one line to the prompt (how Jav refers to itself). Javy's Customize page sets it and `name`.
+- `Supervisor.control()` lets the host app run a proxy action (Javy saves personality/facts with knowledge.set, hidden from the model).
 
 ## Next
 - Output module (port 7750?): Jav's own voice, done the owner's way. It should POST `/output/spoke` for echo suppression.

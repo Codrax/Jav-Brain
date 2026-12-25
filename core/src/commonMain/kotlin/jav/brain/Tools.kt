@@ -98,7 +98,7 @@ object ActionHints {
         "filesystem.read", "screenshot.take", "process.list", "services.list", "window.list", "launch.list",
         "process.run", "process.kill", "filesystem.delete", "filesystem.write", "android-install.apk",
         "packages.install", "packages.remove", "packages.upgrade", "services.control",
-        "knowledge.get", "knowledge.list", "ai.ask", "ai.info",
+        "knowledge.get", "knowledge.list", "knowledge.set", "ai.ask", "ai.info",
     )
 
     fun describe(action: String) = action + "(" + (args[action] ?: "") + ")"

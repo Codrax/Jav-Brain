@@ -32,6 +32,8 @@ data class BrainConfig(
     val deviceId: String = "",
     /** The assistant's name, as it introduces itself. */
     val name: String = "Jav",
+    /** How the assistant refers to itself: "" (not set), "male", "female", "neutral". Its voice comes later. */
+    val gender: String = "",
     /** What to call the owner (empty = don't). */
     val ownerName: String = "",
     /** Where the VPU sends live text, transcripts and session events (VPU's `brainUrl` points here). */

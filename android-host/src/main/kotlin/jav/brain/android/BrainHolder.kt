@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import jav.brain.BrainConfig
+import jav.brain.BrainRuntime
 import jav.brain.BrainJson
 import jav.brain.BrainServer
 import jav.brain.CapClient
@@ -45,10 +46,11 @@ object BrainHolder {
     val brain: StateFlow<Supervisor?> = _brain.asStateFlow()
     private val _status = MutableStateFlow("Not running")
     val status: StateFlow<String> = _status.asStateFlow()
-    private var server: BrainServer? = null
-    /** This Jav as a device of the proxy (for the debug UI: link state, the cap.conf block). */
-    @Volatile var link: jav.brain.BrainLink? = null
-        private set
+    private var runtime: BrainRuntime? = null
+    private val _link = MutableStateFlow<jav.brain.BrainLink?>(null)
+    /** This Jav as a device of the proxy (for the UIs: link state, the cap.conf block). */
+    val linkFlow: StateFlow<jav.brain.BrainLink?> = _link.asStateFlow()
+    val link: jav.brain.BrainLink? get() = _link.value
     private var startJob: Job? = null
     private var logJob: Job? = null
 
@@ -83,27 +85,12 @@ object BrainHolder {
                         if (npu) -1 else 0)
                 }
             }
-            lateinit var b: Supervisor
-            // This Jav as a device of the proxy (capability "ai"): identity in app storage.
-            val l = if (config.capUrl.isNotBlank()) jav.brain.BrainLink(File(app.filesDir, "link"), "Jav on ${config.deviceId}", config.capUrl) { _brain.value } else null
-            link = l
-            val cap = if (config.capUrl.isNotBlank()) CapClient(config.capUrl, config.capPassword, config.capFingerprint, { fp ->
-                b.log(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run")
-            }, brainId = l?.uuid ?: config.deviceId) else null
-            val cache = File(app.filesDir, "brain-knowledge.json")
-            val fallback = DefaultKnowledge.of(config)
-            val knowledge = if (cap != null && config.knowledgeSync) ProxyKnowledge(
-                { cap }, config.knowledgeTimeoutMs,
-                runCatching { BrainJson.decodeFromString(Knowledge.serializer(), cache.readText()).copy(source = "cache") }.getOrNull(),
-                fallback, { k -> runCatching { cache.writeText(BrainJson.encodeToString(Knowledge.serializer(), k)) } },
-                { b.log(LogLevel.INFO, it) },
-            ) else StaticKnowledge(fallback)
-            val sinks = mutableListOf<OutputSink>()
-            if (config.outputUrl.isNotBlank()) sinks += HttpOutput(config.outputUrl)
-            val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
-            b = Supervisor(config, llm, { cap }, knowledge, { server?.sessionControl }, MultiOutput(sinks) { b.log(LogLevel.WARN, it) },
-                System::currentTimeMillis, { LocalDateTime.now().format(fmt) },
-                FileDigestCache(File(app.filesDir, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) }, network = { cap }, selfUuid = { l?.uuid })
+            if (!llm.ready) startup += "model not ready: ${llm.name}. Push it: ./gradlew :app-android:pushModel"
+            // The same wiring as every host (BrainRuntime): proxy, this Jav's device link (identity in app storage), API.
+            val rt = BrainRuntime.start(config, llm, app.filesDir, File(app.filesDir, "link"), startup)
+            val b = rt.brain
+            runtime = rt
+            _link.value = rt.link
             logJob = scope.launch {
                 b.logEvents.collect {
                     when (it.level) {
@@ -113,18 +100,6 @@ object BrainHolder {
                         LogLevel.DEBUG -> Log.d(TAG, it.message)
                     }
                 }
-            }
-            startup.forEach { b.log(LogLevel.DEBUG, it) }
-            if (!llm.ready) b.log(LogLevel.ERROR, "model not ready: ${llm.name}. Push it: ./gradlew :app-android:pushModel")
-            b.start()
-            l?.let { lk ->
-                b.log(LogLevel.INFO, "this Jav on the proxy: ${lk.uuid} (capability ai)")
-                scope.launch { lk.engine.logEvents.collect { e -> b.log(LogLevel.valueOf(e.level.name), "link: ${e.message}") } }
-                lk.start()
-            }
-            server = BrainServer(b, { config.deviceId }, { config.authToken }).also {
-                try { it.start(config.listenHost, config.listenPort) }
-                catch (ex: Exception) { b.log(LogLevel.ERROR, "brain API failed: ${ex.message}") }
             }
             _status.value = "Running"
             _brain.value = b
@@ -136,9 +111,8 @@ object BrainHolder {
         startJob?.cancel()
         val b = _brain.value
         _brain.value = null
-        server?.stop(); server = null
-        link?.close(); link = null
-        b?.close()
+        runtime?.close() ?: b?.close()
+        runtime = null; _link.value = null
         logJob?.cancel()
         _status.value = "Not running"
     }

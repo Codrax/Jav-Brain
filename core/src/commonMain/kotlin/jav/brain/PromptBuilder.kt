@@ -5,6 +5,11 @@ object PromptBuilder {
     fun system(cfg: BrainConfig, knowledge: Knowledge, devices: List<DeviceInfo>): String = buildString {
         val owner = cfg.ownerName.ifBlank { "the owner" }
         appendLine("You are ${cfg.name}, a voice assistant living on $owner's devices.")
+        when (cfg.gender.lowercase()) {
+            "male" -> appendLine("You are male: you use he/him for yourself.")
+            "female" -> appendLine("You are female: you use she/her for yourself.")
+            "neutral" -> appendLine("You have no gender: you use they/them for yourself.")
+        }
         appendLine(knowledge.personality.trim())
         appendLine()
         appendLine("You hear transcripts of what is said near the device while listening. Not everything is meant for you:")
