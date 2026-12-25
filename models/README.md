@@ -22,3 +22,7 @@ difference on the S23. The system prompt (~1000 tokens) is read once at start (7
 Conversation bench (`bench/conversation.txt`: the owner's real session, follow-ups without the name, recall,
 general knowledge, real device reads): 2B refuses device actions and loses context; 4B gets 9 of 11 right
 (misses: letter counting, opened firefox.com instead of the app). Use the 4B wherever it's fast enough.
+
+Ollama: `ollama create jav-qwen3.5-4b -f models/ollama/Modelfile.qwen3.5-4b` imports the 4B (needs
+`"think": false` per request). On the RX 6650 XT it runs fully on the GPU at ~34 tok/s, about half of the brain's
+own llama.cpp (~75 tok/s, which only checks the best token against the grammar).

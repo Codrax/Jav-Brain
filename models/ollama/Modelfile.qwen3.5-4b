@@ -1,0 +1,19 @@
+# The brain's model in Ollama: Qwen3.5-4B (Q4_K_M).
+# Ollama recognizes Qwen3.5 as a thinking model and uses its own handling, not this template's think-off:
+# send "think": false with each request (native /api/chat), or it thinks first and can return an empty answer.
+#   ollama create jav-qwen3.5-4b -f models/ollama/Modelfile.qwen3.5-4b
+FROM ../llm/Qwen3.5-4B-Q4_K_M.gguf
+
+TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}
+{{ .Content }}<|im_end|>
+{{ end }}<|im_start|>assistant
+<think>
+
+</think>
+
+"""
+
+PARAMETER stop "<|im_end|>"
+PARAMETER stop "<|im_start|>"
+PARAMETER temperature 0.7
+PARAMETER num_ctx 16384
