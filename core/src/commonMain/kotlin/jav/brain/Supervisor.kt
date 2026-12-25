@@ -261,7 +261,10 @@ class Supervisor(
             it.copy(status = "done", decision = d, outcomes = outcomes, rounds = rounds, raw = raw, totalMs = clock() - t0).let { t -> applyStats(t, totals) }
         }
         _state.value = "idle"
-        if (d.then == "end") scope.launch {
+        // The model says "end" far too often (after any finished command), which cut the owner off: only the
+        // owner closes a conversation. Otherwise voice activation keeps listening for its continuation window.
+        if (d.then == "end" && !CLOSING.containsMatchIn(text)) log(LogLevel.DEBUG, "model wanted to end the session: kept it open")
+        else if (d.then == "end") scope.launch {
             output.awaitIdle(30_000)
             runCatching { session()?.end() }
             log(LogLevel.DEBUG, "conversation done: ended the session")
@@ -407,6 +410,7 @@ class Supervisor(
         }
         return out
     }
+    private val CLOSING = Regex("""\b(that'?s (all|it)|thanks?\b.*\b(all|it)|thank you\b.*\b(all|it)|bye|goodbye|good night|never ?mind|forget it|stop listening|go to sleep|we'?re done|i'?m done|nothing else|that will be all)\b""", RegexOption.IGNORE_CASE)
     private val CLAIM = Regex("""^\W*(ok(ay)?|sure|alright|got it)?\W*(i'?m |i am |i'll |i will )?(calling|dialing|checking|looking|searching|finding|getting|fetching|reading|showing|trying|try|retrying|opening|turning|sending|texting|locking|playing|starting|launching|setting|switching|closing|muting|unmuting|skipping|pausing|lowering|raising|moving|typing|taking|shutting|rebooting|restarting|installing|copying|writing|creating|deleting)\b""", RegexOption.IGNORE_CASE)
 
     private val NOT_ADDRESSED = """{"addressed":false,"say":"","actions":[],"then":"listen"}"""

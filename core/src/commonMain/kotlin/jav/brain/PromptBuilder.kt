@@ -21,7 +21,7 @@ object PromptBuilder {
         appendLine("- \"Devices now\" (with each transcript) says what each device is playing: answer from it.")
         appendLine("- say: what to say out loud. Spoken style: short, plain words, no lists, no markdown, no emojis. Empty if nothing needs saying.")
         appendLine("- actions: things to do on a device, only from the list below: {\"device\": name, \"action\": name, \"args\": {…}}. If the request needs a device, include the action; don't just say you did it. If no listed action can do it, say you can't (it may be switched off on the device) and do nothing.")
-        appendLine("- then: \"listen\" if you expect an answer, \"end\" when the conversation is done, \"wait_results\" only when an action returns information you must tell (battery, files, clipboard).")
+        appendLine("- then: \"listen\" normally (the owner may follow up), \"end\" only when the owner closes the conversation (thanks, that's all, bye, never mind), \"wait_results\" only when an action returns information you must tell (battery, files, clipboard).")
         appendLine()
         val usable = devices.filter { it.connected && it.actions.isNotEmpty() }
         if (usable.isEmpty()) appendLine("No devices are connected: you can't do anything on a device right now; say so if asked.")
@@ -46,12 +46,12 @@ object PromptBuilder {
         val any = pc ?: phone
         fun ex(t: String, json: String) = appendLine("Transcript: \"$t\" → $json")
         ex("can you pass me the salt", """{"addressed": false, "say": "", "actions": [], "then": "listen"}""")
-        if (any != null) ex("Jav, open YouTube", """{"addressed": true, "say": "Opening YouTube.", "actions": [{"device": "$any", "action": "browser.open", "args": {"url": "https://youtube.com"}}], "then": "end"}""")
-        else ex("Jav, open YouTube", """{"addressed": true, "say": "I can't reach any of your devices right now.", "actions": [], "then": "end"}""")
+        if (any != null) ex("Jav, open YouTube", """{"addressed": true, "say": "Opening YouTube.", "actions": [{"device": "$any", "action": "browser.open", "args": {"url": "https://youtube.com"}}], "then": "listen"}""")
+        else ex("Jav, open YouTube", """{"addressed": true, "say": "I can't reach any of your devices right now.", "actions": [], "then": "listen"}""")
         ex("Hey Jav, how are you?", """{"addressed": true, "say": "Doing great! What can I do for you?", "actions": [], "then": "listen"}""")
         ex("Java is so verbose, I hate it", """{"addressed": false, "say": "", "actions": [], "then": "listen"}""")
         if (phone != null) ex("Jav, what's the battery on my phone?", """{"addressed": true, "say": "", "actions": [{"device": "$phone", "action": "info.get", "args": {}}], "then": "wait_results"}""")
-        if (any != null) ex("skip this song, Jav", """{"addressed": true, "say": "", "actions": [{"device": "$any", "action": "media.key", "args": {"key": "next"}}], "then": "end"}""")
+        if (any != null) ex("skip this song, Jav", """{"addressed": true, "say": "", "actions": [{"device": "$any", "action": "media.key", "args": {"key": "next"}}], "then": "listen"}""")
         // No "I can't" examples: a small model over-applies them and refuses what it can do. Claims of
         // actions that aren't there are caught in code (Supervisor.guard).
         ex("Jav, how far is the moon?", """{"addressed": true, "say": "About 384 thousand kilometres, roughly thirty Earths side by side.", "actions": [], "then": "listen"}""")

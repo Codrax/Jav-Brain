@@ -157,3 +157,25 @@ class ClaimGuardTest {
         assertEquals("end", b.turns.value.first().decision!!.then)
     }
 }
+
+class SessionEndTest {
+    private class Ends : SessionControl { var ended = 0; override suspend fun extend(ms: Long) {}; override suspend fun end() { ended++ } }
+    private fun brain(session: Ends) = Supervisor(BrainConfig(), object : Llm {
+        override val name = "fake"; override val ready = true
+        override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean) =
+            LlmResult("""{"addressed":true,"say":"Done.","actions":[],"then":"end"}""")
+    }, { null }, StaticKnowledge(Knowledge(personality = "p")), { session }, object : OutputSink { override suspend fun emit(d: OutputDirective) {} },
+        { System.currentTimeMillis() }, { "now" }).also { it.start() }
+
+    @Test fun onlyTheOwnerEndsTheConversation() = runBlocking {
+        val s = Ends(); val b = brain(s)
+        b.onEvent(BrainEvent("transcript", "x", text = "Jav, what is 2 plus 2?"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        delay(200)
+        assertEquals(0, s.ended, "a normal answer keeps listening")
+        b.onEvent(BrainEvent("transcript", "x", text = "Thanks Jav, that's all."))
+        withTimeout(5_000) { while (b.turns.value.size < 2 || b.turns.value.first().status != "done") delay(10) }
+        withTimeout(2_000) { while (s.ended == 0) delay(10) }
+        assertEquals(1, s.ended)
+    }
+}
