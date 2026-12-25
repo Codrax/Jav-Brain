@@ -14,6 +14,15 @@ import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import io.ktor.server.websocket.DefaultWebSocketServerSession
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.pingPeriod
+import io.ktor.server.websocket.timeout
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.Frame
+import io.ktor.websocket.readText
+import io.ktor.websocket.send
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -21,7 +30,8 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * HTTP API (PROTOCOL.md):
  *   GET  /health, GET /status
- *   POST /brain/events          – from the VPU: live | transcript | session
+ *   WS   /vpu                   – the VPU's socket: its events in (live | transcript | session), extend / end out
+ *   POST /brain/events          – the same events over HTTP (testing)
  *   POST /brain/input {"text"}  – type to Jav (testing): handled like a transcript addressed to it
  *   GET  /turns                 – recent utterances and what the brain did
  *   GET  /outputs?after=<id>    – "say" directives, oldest first (for an output module that polls)
@@ -33,7 +43,10 @@ class BrainServer(private val brain: Supervisor, private val deviceId: () -> Str
     fun start(host: String, port: Int) {
         server = embeddedServer(CIO, port = port, host = host) {
             install(ContentNegotiation) { json(BrainJson) }
+            install(WebSockets) { pingPeriod = 20.seconds; timeout = 70.seconds }
             routing {
+                // The VPU connects here and keeps the socket open: its events in, session commands back out.
+                webSocket("/vpu") { vpuSocket(this) }
                 get("/health") { call.respondText("ok") }
                 get("/status") { if (authorized()) call.respond(brain.status(deviceId())) }
                 post("/brain/events") {
@@ -72,6 +85,32 @@ class BrainServer(private val brain: Supervisor, private val deviceId: () -> Str
                 }
             }
         }.start(wait = false)
+    }
+
+    private val vpus = java.util.Collections.synchronizedList(ArrayList<DefaultWebSocketServerSession>())
+
+    private suspend fun vpuSocket(ws: DefaultWebSocketServerSession) {
+        vpus += ws
+        brain.log(LogLevel.INFO, "VPU connected")
+        try {
+            for (f in ws.incoming) if (f is Frame.Text) {
+                val e = runCatching { BrainJson.decodeFromString(BrainEvent.serializer(), f.readText()) }.getOrNull() ?: continue
+                brain.onEvent(e)
+            }
+        } finally {
+            vpus -= ws
+            brain.log(LogLevel.WARN, "VPU disconnected")
+        }
+    }
+
+    /** Extend / end voice activation's session: back through the VPU's socket, which passes it on. */
+    val sessionControl = object : SessionControl {
+        override suspend fun extend(ms: Long) = command("""{"type":"extend","ms":$ms}""")
+        override suspend fun end() = command("""{"type":"end"}""")
+        private suspend fun command(json: String) {
+            val targets = synchronized(vpus) { vpus.toList() }
+            for (ws in targets) runCatching { ws.send(Frame.Text(json)) }
+        }
     }
 
     private suspend fun RoutingContext.authorized(): Boolean {

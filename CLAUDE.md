@@ -102,7 +102,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   Android stays CPU (gpuLayers 0, no Vulkan build).
 - **No system voice** (owner's call: speech-dispatcher / Android TTS were removed). The brain only emits
   directives (`outputUrl`, `/outputs`); speaking is the output module's job, built later.
-- Ports: brain 7740. VA control 7701, VPU 7710, proxy 7720.
+- Ports: brain 7740 (HTTP API + `/vpu` WebSocket: the VPU connects, sends its events, gets extend / end back).
+  VPU 7710, proxy 7720. The brain has no voice activation URL: session commands go back through the VPU.
 
 ## Next
 - Output module (port 7750?): Jav's own voice, done the owner's way. It should POST `/output/spoke` for echo suppression.

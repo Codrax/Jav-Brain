@@ -13,7 +13,6 @@ import jav.brain.DefaultKnowledge
 import jav.brain.DeviceGateway
 import jav.brain.DeviceInfo
 import jav.brain.HttpOutput
-import jav.brain.HttpSessionControl
 import jav.brain.Knowledge
 import jav.brain.LocalLlm
 import jav.brain.LogLevel
@@ -123,14 +122,16 @@ fun main(args: Array<String>) {
         fallback, { k -> runCatching { cacheFile.writeText(BrainJson.encodeToString(Knowledge.serializer(), k)) } },
         { brain.log(LogLevel.INFO, it) },
     ) else StaticKnowledge(fallback)
-    val session = if (config.vaControlUrl.isNotBlank() && !dry) HttpSessionControl(config.vaControlUrl, config.vaControlToken) else null
+    // Session commands go back through the VPU's socket (the server is made after the brain).
+    var server: BrainServer? = null
+    val session: () -> jav.brain.SessionControl? = { if (dry) null else server?.sessionControl }
 
     val sinks = mutableListOf<OutputSink>()
     if (config.outputUrl.isNotBlank()) sinks += HttpOutput(config.outputUrl)
     val output = MultiOutput(sinks) { brain.log(LogLevel.WARN, it) }
 
     val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
-    brain = Supervisor(config, llm, gateway, knowledge, { session }, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) }, FileDigestCache(File(configFile.absoluteFile.parentFile, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) }, network = { if (dry) null else cap })
+    brain = Supervisor(config, llm, gateway, knowledge, session, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) }, FileDigestCache(File(configFile.absoluteFile.parentFile, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) }, network = { if (dry) null else cap })
 
     startup.forEach { brain.log(LogLevel.DEBUG, it) }
     if (!llm.ready) brain.log(LogLevel.ERROR, "model not ready: ${llm.name}")
@@ -174,12 +175,12 @@ fun main(args: Array<String>) {
         exitProcess(0)
     }
 
-    val server = BrainServer(brain, { config.deviceId }, { config.authToken })
-    try { server.start(config.listenHost, config.listenPort) } catch (e: Exception) {
+    server = BrainServer(brain, { config.deviceId }, { config.authToken })
+    try { server!!.start(config.listenHost, config.listenPort) } catch (e: Exception) {
         brain.log(LogLevel.ERROR, "brain API failed to start on port ${config.listenPort}: ${e.message}")
     }
     brain.log(LogLevel.INFO, "API on http://${config.listenHost}:${config.listenPort} · proxy ${config.capUrl.ifBlank { "off" }} · knowledge ${knowledge.description}")
-    Runtime.getRuntime().addShutdownHook(Thread { server.stop(); brain.close() })
+    Runtime.getRuntime().addShutdownHook(Thread { server?.stop(); brain.close() })
 
     opts["render-png"]?.let { out ->
         Thread.sleep(6_000)

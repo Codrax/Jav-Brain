@@ -34,7 +34,7 @@ interface BrainNetwork {
     suspend fun claim(score: Double): WakeVerdict?
 }
 
-/** Voice activation's session control. */
+/** Voice activation's session control (sent back through the VPU's socket). */
 interface SessionControl {
     suspend fun extend(ms: Long)
     suspend fun end()
@@ -47,12 +47,6 @@ interface OutputSink {
     suspend fun awaitIdle(timeoutMs: Long) {}
 }
 
-class HttpSessionControl(private val baseUrl: String, private val token: String) : SessionControl {
-    private val http = HttpClient(CIO) { install(HttpTimeout) { requestTimeoutMillis = 3_000; connectTimeoutMillis = 1_000 }; expectSuccess = false }
-    private suspend fun post(path: String) = http.post(baseUrl.trimEnd('/') + path) { if (token.isNotEmpty()) header("Authorization", "Bearer $token") }
-    override suspend fun extend(ms: Long) { post("/session/extend?ms=$ms") }
-    override suspend fun end() { post("/session/end") }
-}
 
 /** POSTs directives to the output module. */
 class HttpOutput(private val url: String) : OutputSink {

@@ -7,13 +7,14 @@ If `authToken` is set, every route except `/health` needs `Authorization: Bearer
 |---|---|---|
 | `GET /health` | liveness | `ok` |
 | `GET /status` | state | Status |
-| `POST /brain/events` | what the VPU hears: BrainEvent | 204 |
+| `WS /vpu` | the VPU's socket (it connects, keeps it open): BrainEvents in; `{"type":"extend","ms"}` / `{"type":"end"}` out, passed on to voice activation | – |
+| `POST /brain/events` | a BrainEvent over HTTP (testing) | 204 |
 | `POST /brain/input` | `{"text":"…"}` typed to Jav (testing): handled like a final transcript | 202 |
 | `GET /turns` | recent utterances and what was done with them, newest first | `[Turn]` |
 | `GET /outputs?after=<id>` | say directives with id > `after`, oldest first | `[OutputDirective]` |
 | `POST /output/spoke` | `{"start":ms,"end":ms}`: the output played Jav's voice then (echo suppression) | 204 |
 
-## In: BrainEvent (from the VPU, `brainUrl`)
+## In: BrainEvent (from the VPU's socket)
 ```json
 {"type":"session","sessionId":"4ac808dc50","deviceId":"samsung SM-S911B","timestamp":1798211290100,"event":"wake","keyword":"jav"}
 {"type":"live","sessionId":"4ac808dc50","timestamp":…,"text":"Jav, open you","audioStart":…,"audioEnd":…,"revision":12}
@@ -45,9 +46,9 @@ written the `say` field (actions are still being generated).
   no listed action does exactly that; then `actions` is always `[]` and `say` explains.
 - `actions`: run through the proxy (`POST /clients/<uuid>/control`). Device names and actions are limited by
   the grammar to what the proxy lists (enabled + available actions of connected devices).
-- `then`: `listen` (keep the VA session open), `end` (end it after speaking: `POST /session/end`), or
-  `wait_results`: run the actions, give the model their results, let it decide again (`maxActionRounds`, 2).
-While deciding, the VA session is extended by `thinkExtendMs` (`POST /session/extend`).
+- `then`: `listen` (keep the VA session open), `end` (only when the owner closes: `end` over the VPU's socket), or
+  `continue`: run the actions, give the model their results, think again (up to `maxSteps`).
+While deciding, the VA session is extended by `thinkExtendMs` (`extend` over the VPU's socket).
 
 ## Knowledge & personality
 On every prompt the brain asks the proxy `GET /knowledge?hash=<the hash it has>` (Jav-CAP/PROTOCOL.md):

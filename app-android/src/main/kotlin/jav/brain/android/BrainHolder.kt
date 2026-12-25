@@ -9,7 +9,6 @@ import jav.brain.BrainServer
 import jav.brain.CapClient
 import jav.brain.DefaultKnowledge
 import jav.brain.HttpOutput
-import jav.brain.HttpSessionControl
 import jav.brain.Knowledge
 import jav.brain.LocalLlm
 import jav.brain.LogLevel
@@ -81,11 +80,10 @@ object BrainHolder {
                 fallback, { k -> runCatching { cache.writeText(BrainJson.encodeToString(Knowledge.serializer(), k)) } },
                 { b.log(LogLevel.INFO, it) },
             ) else StaticKnowledge(fallback)
-            val session = if (config.vaControlUrl.isNotBlank()) HttpSessionControl(config.vaControlUrl, config.vaControlToken) else null
             val sinks = mutableListOf<OutputSink>()
             if (config.outputUrl.isNotBlank()) sinks += HttpOutput(config.outputUrl)
             val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
-            b = Supervisor(config, llm, { cap }, knowledge, { session }, MultiOutput(sinks) { b.log(LogLevel.WARN, it) },
+            b = Supervisor(config, llm, { cap }, knowledge, { server?.sessionControl }, MultiOutput(sinks) { b.log(LogLevel.WARN, it) },
                 System::currentTimeMillis, { LocalDateTime.now().format(fmt) },
                 FileDigestCache(File(app.filesDir, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) }, network = { cap })
             logJob = scope.launch {

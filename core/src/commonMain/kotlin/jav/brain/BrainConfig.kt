@@ -38,9 +38,6 @@ data class BrainConfig(
     /** If set, the API needs `Authorization: Bearer <token>`. */
     val authToken: String = "",
     val model: ModelConfig = ModelConfig(),
-    /** Voice activation's control API: the brain keeps the session open while it thinks and ends it when done. */
-    val vaControlUrl: String = "http://127.0.0.1:7701",
-    val vaControlToken: String = "",
     /** Client access proxy (Jav-CAP): device actions go through it. Empty = no device actions. */
     val capUrl: String = "",
     val capPassword: String = "",

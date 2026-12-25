@@ -109,7 +109,7 @@ fun BrainDebugScreen(
                                 Kv("model", if (c.model.kind == "local") "local · ${c.model.path} · ctx ${c.model.contextSize}" else "openai · ${c.model.name} @ ${c.model.url}")
                                 Kv("api", "${c.listenHost}:${c.listenPort}")
                                 Kv("proxy", c.capUrl.ifBlank { "off" })
-                                Kv("VA", c.vaControlUrl.ifBlank { "off" })
+                                Kv("VPU", "connects to ws://${c.listenHost}:${c.listenPort}/vpu")
                                 Kv("output", c.outputUrl.ifBlank { "none yet (replies are text only)" })
                                 Kv("realtime", if (c.speculative) "decide on live text, confirm with transcript" else "wait for transcript")
                                 Kv("history", "${c.historyTurns} turns, new conversation after ${c.conversationGapMs / 60_000} min")
@@ -208,7 +208,6 @@ private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
     var cap by remember(c) { mutableStateOf(c.capUrl) }
     var capPw by remember(c) { mutableStateOf(c.capPassword) }
     var capPin by remember(c) { mutableStateOf(c.capFingerprint) }
-    var va by remember(c) { mutableStateOf(c.vaControlUrl) }
     var out by remember(c) { mutableStateOf(c.outputUrl) }
     var spec by remember(c) { mutableStateOf(c.speculative) }
     Card(Modifier.fillMaxWidth()) {
@@ -228,7 +227,6 @@ private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
             Field(cap, { cap = it }, "proxy URL, e.g. https://192.168.1.10:7720 (empty = no devices)")
             Field(capPw, { capPw = it }, "proxy password", secret = true)
             Field(capPin, { capPin = it }, "proxy certificate SHA-256 (empty = trust first seen)")
-            Field(va, { va = it }, "voice activation URL")
             Field(out, { out = it }, "output module URL (empty = none)")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(spec, { spec = it }); Spacer(Modifier.width(8.dp)); Text("start deciding on live text", fontSize = 13.sp)
@@ -238,7 +236,7 @@ private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
                     ownerName = owner.trim(),
                     model = c.model.copy(kind = if (local) "local" else "openai", path = path.trim(), url = url.trim(), name = name.trim(), apiKey = key.trim()),
                     capUrl = cap.trim(), capPassword = capPw, capFingerprint = capPin.trim(),
-                    vaControlUrl = va.trim(), outputUrl = out.trim(), speculative = spec,
+                    outputUrl = out.trim(), speculative = spec,
                 ))
             }) { Text("Apply") }
         }
