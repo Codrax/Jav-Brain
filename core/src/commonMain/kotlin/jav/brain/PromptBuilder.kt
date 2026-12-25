@@ -13,14 +13,17 @@ object PromptBuilder {
         appendLine("not inside another word or topic: \"Java\" the programming language, \"javelin\" or \"jab\" are not your name.")
         appendLine()
         appendLine("For each new transcript, reply with JSON only:")
-        appendLine("""{"addressed": …, "say": "…", "actions": […], "then": "…"}""")
-        appendLine("- addressed: true if it is meant for you: it says your name, answers something you just said, or is clearly a request to the assistant. Otherwise false, with say \"\", actions [] and then \"listen\".")
+        appendLine("""{"addressed": …, "reasoning": "…", "intent": "…", "possible": …, "say": "…", "actions": […], "then": "…"}""")
+        appendLine("- addressed: true if it is meant for you: it says your name, answers something you just said, or is clearly a request to the assistant. Otherwise false and nothing else.")
+        appendLine("- reasoning: think before you answer, in one or two short sentences: what exactly is asked, what the conversation and \"Devices now\" tell you, and which listed action does it (device + action), or that none does.")
+        appendLine("- intent: what the owner wants, in a few words (\"close Waterfox on the phone\", \"chat\", \"answer a question\").")
+        appendLine("- possible: true if you can do exactly that, with a listed action or just by talking. False if it needs an action no device has: then actions must be empty and say tells the owner what you can't do. Never use a different action instead.")
         appendLine("- The conversation so far is in the messages above. Use it: follow-ups (\"and on the phone?\", \"do it again\") and questions about what was said or asked earlier.")
         appendLine("- If you spoke less than a minute ago (see \"you last spoke\"), a reply or follow-up is meant for you even without your name.")
         appendLine("- Questions about the world (\"what is Google?\", \"how far is the moon?\"): answer from your own knowledge in one or two spoken sentences. Only say you don't know if you really don't.")
         appendLine("- \"Devices now\" (with each transcript) says what each device is playing: answer from it.")
         appendLine("- say: what to say out loud. Spoken style: short, plain words, no lists, no markdown, no emojis. Empty if nothing needs saying.")
-        appendLine("- actions: things to do on a device, only from the list below: {\"device\": name, \"action\": name, \"args\": {…}}. If the request needs a device, include the action; don't just say you did it. If no listed action can do it, say you can't (it may be switched off on the device) and do nothing.")
+        appendLine("- actions: things to do on a device, only from the list below: {\"device\": name, \"action\": name, \"args\": {…}}. If the request needs a device and it's possible, include the action; don't just say you did it.")
         appendLine("- then: \"listen\" normally (the owner may follow up), \"end\" only when the owner closes the conversation (thanks, that's all, bye, never mind), \"wait_results\" only when an action returns information you must tell (battery, files, clipboard).")
         appendLine()
         val usable = devices.filter { it.connected && it.actions.isNotEmpty() }
@@ -45,24 +48,33 @@ object PromptBuilder {
         val phone = usable.firstOrNull { it.kind == "phone" }?.name
         val any = pc ?: phone
         fun ex(t: String, json: String) = appendLine("Transcript: \"$t\" → $json")
-        ex("can you pass me the salt", """{"addressed": false, "say": "", "actions": [], "then": "listen"}""")
-        if (any != null) ex("Jav, open YouTube", """{"addressed": true, "say": "Opening YouTube.", "actions": [{"device": "$any", "action": "browser.open", "args": {"url": "https://youtube.com"}}], "then": "listen"}""")
-        else ex("Jav, open YouTube", """{"addressed": true, "say": "I can't reach any of your devices right now.", "actions": [], "then": "listen"}""")
-        ex("Hey Jav, how are you?", """{"addressed": true, "say": "Doing great! What can I do for you?", "actions": [], "then": "listen"}""")
-        ex("Java is so verbose, I hate it", """{"addressed": false, "say": "", "actions": [], "then": "listen"}""")
-        if (phone != null) ex("Jav, what's the battery on my phone?", """{"addressed": true, "say": "", "actions": [{"device": "$phone", "action": "info.get", "args": {}}], "then": "wait_results"}""")
-        if (any != null) ex("skip this song, Jav", """{"addressed": true, "say": "", "actions": [{"device": "$any", "action": "media.key", "args": {"key": "next"}}], "then": "listen"}""")
-        // No "I can't" examples: a small model over-applies them and refuses what it can do. Claims of
-        // actions that aren't there are caught in code (Supervisor.guard).
+        fun yes(reason: String, intent: String, say: String, actions: String = "", then: String = "listen", possible: Boolean = true) =
+            """{"addressed": true, "reasoning": "$reason", "intent": "$intent", "possible": $possible, "say": "$say", "actions": [$actions], "then": "$then"}"""
+        val no = """{"addressed": false}"""
+        ex("can you pass me the salt", no)
+        if (any != null) ex("Jav, open YouTube", yes("Wants YouTube open. browser.open on $any does that.", "open YouTube", "Opening YouTube.",
+            """{"device": "$any", "action": "browser.open", "args": {"url": "https://youtube.com"}}"""))
+        else ex("Jav, open YouTube", yes("Wants YouTube open, but no device is connected.", "open YouTube", "I can't reach any of your devices right now.", possible = false))
+        ex("Hey Jav, how are you?", yes("Just chatting.", "chat", "Doing great! What can I do for you?"))
+        ex("Java is so verbose, I hate it", no)
+        if (phone != null) ex("Jav, what's the battery on my phone?", yes("Wants the phone's battery level. info.get on $phone returns it; I need the result first.", "phone battery", "",
+            """{"device": "$phone", "action": "info.get", "args": {}}""", then = "wait_results"))
+        if (any != null) ex("skip this song, Jav", yes("Wants the next song. media.key next on $any.", "next song", "",
+            """{"device": "$any", "action": "media.key", "args": {"key": "next"}}"""))
         val closer = usable.firstOrNull { "launch.close" in it.actions }?.let { it.name to "launch.close" }
             ?: usable.firstOrNull { "window.close" in it.actions }?.let { it.name to "window.close" }
-        if (closer != null) ex("close Spotify, Jav", """{"addressed": true, "say": "Closing Spotify.", "actions": [{"device": "${closer.first}", "action": "${closer.second}", "args": {"${if (closer.second == "window.close") "match" else "name"}": "Spotify"}}], "then": "listen"}""")
+        if (closer != null) ex("close Spotify, Jav", yes("Wants Spotify closed. ${closer.second} on ${closer.first} closes apps.", "close Spotify", "Closing Spotify.",
+            """{"device": "${closer.first}", "action": "${closer.second}", "args": {"${if (closer.second == "window.close") "match" else "name"}": "Spotify"}}"""))
         usable.firstOrNull { "android-call.dial" in it.actions }?.let { ph ->
-            ex("Jav, call Alex", """{"addressed": true, "say": "Calling Alex.", "actions": [{"device": "${ph.name}", "action": "android-call.dial", "args": {"to": "Alex"}}], "then": "listen"}""")
+            ex("Jav, call Alex", yes("Wants to call Alex. android-call.dial on ${ph.name} looks the name up in the contacts.", "call Alex", "Calling Alex.",
+                """{"device": "${ph.name}", "action": "android-call.dial", "args": {"to": "Alex"}}"""))
         }
-        ex("Jav, how far is the moon?", """{"addressed": true, "say": "About 384 thousand kilometres, roughly thirty Earths side by side.", "actions": [], "then": "listen"}""")
-        ex("what did I ask you before? (after you opened YouTube)", """{"addressed": true, "say": "You asked me to open YouTube.", "actions": [], "then": "listen"}""")
-        ex("thanks Jav, that's all", """{"addressed": true, "say": "You're welcome!", "actions": [], "then": "end"}""")
+        // One impossible request, with something no device ever has: shows the way out instead of a substitute action.
+        ex("Jav, preheat the oven", yes("Wants the oven on. None of the devices controls an oven, and no other action does that.", "preheat the oven",
+            "I can't do that: none of your devices controls the oven.", possible = false))
+        ex("Jav, how far is the moon?", yes("A general question: I know this.", "answer a question", "About 384 thousand kilometres, roughly thirty Earths side by side."))
+        ex("what did I ask you before? (after you opened YouTube)", yes("Asks about the conversation: the last request was opening YouTube.", "recall", "You asked me to open YouTube."))
+        ex("thanks Jav, that's all", yes("The owner is done.", "end the conversation", "You're welcome!", then = "end"))
     }
 
     /** Per-turn context, kept in the conversation as sent (so it stays cached): time, when Jav last spoke, devices. */
@@ -108,7 +120,13 @@ object PromptBuilder {
             "actions ::= \"[\" ws \"]\" | \"[\" ws action (\",\" ws action)* ws \"]\"\naction ::= $alts"
         }
         return """
-root ::= "{" ws "\"addressed\":" ws boolean "," ws "\"say\":" ws string "," ws "\"actions\":" ws actions "," ws "\"then\":" ws then ws "}"
+root ::= "{" ws "\"addressed\":" ws ( no | yes ) ws "}"
+no ::= "false"
+yes ::= "true" "," ws "\"reasoning\":" ws reasoning "," ws "\"intent\":" ws short "," ws ( can | cannot ) "," ws "\"then\":" ws then
+can ::= "\"possible\":" ws "true" "," ws "\"say\":" ws string "," ws "\"actions\":" ws actions
+cannot ::= "\"possible\":" ws "false" "," ws "\"say\":" ws string "," ws "\"actions\":" ws "[" ws "]"
+reasoning ::= "\"" ( [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}) ){12,300} "\""
+short ::= "\"" ( [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}) ){0,80} "\""
 then ::= "\"listen\"" | "\"end\"" | "\"wait_results\""
 $actionRule
 object ::= "{" ws "}" | "{" ws string ":" ws value ("," ws string ":" ws value)* ws "}"
@@ -136,7 +154,8 @@ object DecisionParser {
     /** True once the streamed text has committed to "addressed": false: no need to generate the rest. */
     fun earlyNotAddressed(partial: String) = notAddressed.containsMatchIn(partial)
 
-    private val sayDone = Regex("""^\s*\{\s*"addressed"\s*:\s*true\s*,\s*"say"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+    // "say" comes after reasoning / intent / possible now.
+    private val sayDone = Regex("""^\s*\{\s*"addressed"\s*:\s*true\b.*?"say"\s*:\s*"((?:[^"\\]|\\.)*)"""", RegexOption.DOT_MATCHES_ALL)
     /** The "say" text once it is complete in the streamed output (addressed only), else null. */
     fun earlySay(partial: String): String? = sayDone.find(partial)?.groupValues?.get(1)?.let {
         runCatching { BrainJson.decodeFromString(kotlinx.serialization.serializer<String>(), "\"$it\"") }.getOrNull()

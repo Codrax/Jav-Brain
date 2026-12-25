@@ -410,7 +410,16 @@ class Supervisor(
      * Small models sometimes say "Calling 0712…" with no action at all. Catch claims of doing something that
      * aren't backed by an action, and say the truth instead. Also: nothing to wait for without actions.
      */
-    private fun guard(d: Decision, afterResults: Boolean = false, heard: String? = null): Decision {
+    private fun guard(d0: Decision, afterResults: Boolean = false, heard: String? = null): Decision {
+        var d = d0
+        // Not possible = no actions, whatever the model wrote (online models have no grammar), and a plain reason.
+        if (d.addressed && !d.possible) {
+            if (d.actions.isNotEmpty()) log(LogLevel.WARN, "model said impossible but planned actions: dropped")
+            d = d.copy(actions = emptyList(), then = if (d.then == "wait_results") "listen" else d.then,
+                say = d.say.ifBlank { "I can't do that: none of your devices can ${d.intent.ifBlank { "do it" }}." })
+            log(LogLevel.INFO, "not possible: ${d.intent.ifBlank { "?" }}")
+            return d
+        }
         // Asked to close / quit something, the model must not open it instead (it did, with no close action).
         if (heard != null && CLOSE_WORDS.containsMatchIn(heard) && d.actions.any { it.action == "launch.app" || it.action == "browser.open" }) {
             log(LogLevel.WARN, "asked to close, the model wanted to open: dropped")
@@ -431,8 +440,13 @@ class Supervisor(
     private val CLOSING = Regex("""\b(that'?s (all|it)|thanks?\b.*\b(all|it)|thank you\b.*\b(all|it)|bye|goodbye|good night|never ?mind|forget it|stop listening|go to sleep|we'?re done|i'?m done|nothing else|that will be all)\b""", RegexOption.IGNORE_CASE)
     private val CLAIM = Regex("""^\W*(ok(ay)?|sure|alright|got it)?\W*(i'?m |i am |i'll |i will )?(calling|dialing|checking|looking|searching|finding|getting|fetching|reading|showing|trying|try|retrying|opening|turning|sending|texting|locking|playing|starting|launching|setting|switching|closing|muting|unmuting|skipping|pausing|lowering|raising|moving|typing|taking|shutting|rebooting|restarting|installing|copying|writing|creating|deleting)\b""", RegexOption.IGNORE_CASE)
 
-    private val NOT_ADDRESSED = """{"addressed":false,"say":"","actions":[],"then":"listen"}"""
-    private fun compact(d: Decision) = BrainJson.encodeToString(Decision.serializer(), d)
+    private val NOT_ADDRESSED = """{"addressed":false}"""
+    /** For the history: without the reasoning (prompt size), the rest as decided. */
+    private fun compact(d: Decision): String {
+        // Without the "reasoning" key at all: an empty one in the history taught the model to leave it empty.
+        val o = BrainJson.encodeToJsonElement(Decision.serializer(), d) as JsonObject
+        return JsonObject(o - "reasoning").toString()
+    }
 
     private fun same(a: String, b: String): Boolean {
         fun n(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), "").replace(Regex("\\s+"), " ").trim()

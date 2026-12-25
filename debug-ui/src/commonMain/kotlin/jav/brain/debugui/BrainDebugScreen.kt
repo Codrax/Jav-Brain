@@ -168,6 +168,8 @@ private fun TurnCard(t: Turn) {
                 Text(t.status, color = color, fontSize = 12.sp)
             }
             val d = t.decision
+            if (d != null && d.addressed && d.reasoning.isNotBlank())
+                Text("thinks: ${d.reasoning}" + if (!d.possible) "  (not possible)" else "", color = Color.Gray, fontSize = 12.sp, fontStyle = FontStyle.Italic)
             if (d != null && d.addressed) {
                 if (d.say.isNotBlank()) Text("Jav: ${d.say}", color = Ok, fontSize = 14.sp)
                 for (a in d.actions) Text("→ ${a.device}: ${a.action} ${a.args}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Color.LightGray)

@@ -36,6 +36,12 @@ data class BrainEvent(
 @Serializable
 data class Decision(
     val addressed: Boolean = false,
+    /** The model thinking it through first (bounded): what's asked, what the context says, which action fits or why none. */
+    val reasoning: String = "",
+    /** What the owner wants done, in a few words. */
+    val intent: String = "",
+    /** False when no listed action (or plain talking) does exactly that: then there are no actions, only an explanation. */
+    val possible: Boolean = true,
     val say: String = "",
     val actions: List<PlannedAction> = emptyList(),
     /** listen | end | wait_results */

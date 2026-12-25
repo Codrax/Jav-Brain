@@ -207,3 +207,28 @@ class FailureIsSaidTest {
         assertTrue(g.contains("\"\\\"name\\\"\" \":\" ws string"), g)
     }
 }
+
+class ReasonedDecisionTest {
+    @Test fun impossibleMeansNoActions() = runBlocking {
+        val gw = FakeGateway(); val out = FakeOutput()
+        val b = Supervisor(BrainConfig(), FakeLlm {
+            """{"addressed": true, "reasoning": "Wants Waterfox closed. No close action exists.", "intent": "close Waterfox", "possible": false, "say": "", "actions": [{"device": "PC", "action": "browser.open", "args": {"url": "x"}}], "then": "wait_results"}"""
+        }, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" }).also { it.start() }
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, close Waterfox"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(gw.calls.isEmpty(), "no substitute action")
+        assertEquals(listOf("I can't do that: none of your devices can close Waterfox."), out.said)
+        assertEquals("Wants Waterfox closed. No close action exists.", b.turns.value.first().decision!!.reasoning)
+    }
+
+    @Test fun sayStreamsAfterReasoning() {
+        assertEquals(null, DecisionParser.earlySay("""{"addressed": true, "reasoning": "Wants the time.", "intent": "time", "possible": true, "say": "It's fo"""))
+        assertEquals("It's four.", DecisionParser.earlySay("""{"addressed": true, "reasoning": "Wants the time.", "intent": "time", "possible": true, "say": "It's four.", "act"""))
+        assertTrue(DecisionParser.earlyNotAddressed("""{"addressed": false"""))
+    }
+
+    @Test fun grammarHasNoActionsWhenImpossible() {
+        val g = PromptBuilder.grammar(listOf(DeviceInfo("p", "Phone", "android", true, listOf("launch"), listOf("launch.app"))))
+        assertTrue(g.contains("cannot ::= \"\\\"possible\\\":\" ws \"false\" \",\" ws \"\\\"say\\\":\" ws string \",\" ws \"\\\"actions\\\":\" ws \"[\" ws \"]\""), g)
+    }
+}

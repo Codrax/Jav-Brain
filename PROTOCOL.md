@@ -36,9 +36,12 @@ written the `say` field (actions are still being generated).
 
 ## The decision (what the model writes, constrained by a grammar)
 ```json
-{"addressed":true,"say":"Opening YouTube.","actions":[{"device":"codrut-desktop","action":"browser.open","args":{"url":"https://youtube.com"}}],"then":"end"}
+{"addressed":true,"reasoning":"Wants YouTube open. browser.open on codrut-desktop does that.","intent":"open YouTube","possible":true,
+ "say":"Opening YouTube.","actions":[{"device":"codrut-desktop","action":"browser.open","args":{"url":"https://youtube.com"}}],"then":"listen"}
 ```
 - `addressed`: meant for Jav? If false, generation stops right there.
+- `reasoning`: the model thinks it through first (12–300 chars). `intent`: what's wanted. `possible`: false when
+  no listed action does exactly that; then `actions` is always `[]` and `say` explains.
 - `actions`: run through the proxy (`POST /clients/<uuid>/control`). Device names and actions are limited by
   the grammar to what the proxy lists (enabled + available actions of connected devices).
 - `then`: `listen` (keep the VA session open), `end` (end it after speaking: `POST /session/end`), or

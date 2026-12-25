@@ -11,6 +11,7 @@
 #include <llama.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -193,24 +194,54 @@ JNIEXPORT jstring JNICALL Java_jav_brain_LlamaNative_complete(
     }
     tPrompt = now_ms() - t0;
 
-    // 3. Generate.
+    // 3. Generate. Greedy (temperature 0) with a grammar: take the best token and check only that one against the
+    // grammar; the full grammar pass over the whole vocabulary (~248k tokens for Qwen) runs only when it's rejected.
     if (err.empty()) {
-        auto sp = llama_sampler_chain_default_params();
-        llama_sampler * chain = llama_sampler_chain_init(sp);
+        llama_sampler * grammarSmpl = nullptr;
         if (!grammar.empty()) {
-            llama_sampler * g = llama_sampler_init_grammar(j->vocab, grammar.c_str(), "root");
-            if (!g) err = "grammar did not parse";
-            else llama_sampler_chain_add(chain, g);
+            grammarSmpl = llama_sampler_init_grammar(j->vocab, grammar.c_str(), "root");
+            if (!grammarSmpl) err = "grammar did not parse";
         }
-        if (temperature <= 0.0f) llama_sampler_chain_add(chain, llama_sampler_init_greedy());
-        else {
-            llama_sampler_chain_add(chain, llama_sampler_init_temp(temperature));
-            llama_sampler_chain_add(chain, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+        llama_sampler * rnd = nullptr;   // temperature > 0 only
+        if (temperature > 0.0f) {
+            rnd = llama_sampler_chain_init(llama_sampler_chain_default_params());
+            llama_sampler_chain_add(rnd, llama_sampler_init_temp(temperature));
+            llama_sampler_chain_add(rnd, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
         }
+        const int nVocab = llama_vocab_n_tokens(j->vocab);
+        std::vector<llama_token_data> cands(nVocab);
         long long t1 = now_ms();
         char buf[256];
         while (err.empty() && genTokens < maxTokens && n_past + genTokens < (int) llama_n_ctx(j->ctx)) {
-            llama_token id = llama_sampler_sample(chain, j->ctx, -1);
+            const float * logits = llama_get_logits_ith(j->ctx, -1);
+            llama_token id = 0;
+            if (rnd == nullptr) {
+                for (int t = 1; t < nVocab; ++t) if (logits[t] > logits[id]) id = t;
+                bool ok = true;
+                if (grammarSmpl) {
+                    llama_token_data one = { id, logits[id], 0.0f };
+                    llama_token_data_array single = { &one, 1, -1, false };
+                    llama_sampler_apply(grammarSmpl, &single);
+                    ok = single.data[0].logit != -INFINITY;
+                }
+                if (!ok) {   // the best token breaks the grammar: best among the allowed ones
+                    for (int t = 0; t < nVocab; ++t) cands[t] = { t, logits[t], 0.0f };
+                    llama_token_data_array all = { cands.data(), (size_t) nVocab, -1, false };
+                    llama_sampler_apply(grammarSmpl, &all);
+                    int best = -1;
+                    for (size_t k = 0; k < all.size; ++k)
+                        if (all.data[k].logit != -INFINITY && (best < 0 || all.data[k].logit > all.data[best].logit)) best = (int) k;
+                    if (best < 0) { err = "grammar allows no token"; break; }
+                    id = all.data[best].id;
+                }
+            } else {
+                for (int t = 0; t < nVocab; ++t) cands[t] = { t, logits[t], 0.0f };
+                llama_token_data_array all = { cands.data(), (size_t) nVocab, -1, false };
+                if (grammarSmpl) llama_sampler_apply(grammarSmpl, &all);
+                llama_sampler_apply(rnd, &all);
+                id = all.data[all.selected].id;
+            }
+            if (grammarSmpl) llama_sampler_accept(grammarSmpl, id);
             if (llama_vocab_is_eog(j->vocab, id)) break;
             int n = llama_token_to_piece(j->vocab, id, buf, sizeof buf, 0, false);
             genTokens++;
@@ -226,7 +257,8 @@ JNIEXPORT jstring JNICALL Java_jav_brain_LlamaNative_complete(
             if (llama_decode(j->ctx, llama_batch_get_one(&id, 1)) != 0) { err = "decode failed while generating"; break; }
         }
         tGen = now_ms() - t1;
-        llama_sampler_free(chain);
+        if (grammarSmpl) llama_sampler_free(grammarSmpl);
+        if (rnd) llama_sampler_free(rnd);
     }
 
     std::string json = "{\"text\":\"" + esc(text) + "\",\"promptTokens\":" + std::to_string(promptTokens) +

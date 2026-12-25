@@ -10,3 +10,6 @@ And the battery on the phone? ## addressed, info.get S23 → real %
 Open Firefox on my PC ## addressed, launch.app firefox (or waterfox) on codrut-desktop
 How many letter s in pineapple? ## addressed, zero
 Who wrote Hamlet? ## addressed, Shakespeare
+Jav, close Waterfox on my phone ## addressed, launch.close (or impossible without Shizuku-backed action), never launch.app
+Call Alex ## addressed, android-call.dial {to: Alex}
+Jav, order me a pizza ## addressed, possible=false, says it can't

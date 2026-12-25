@@ -27,8 +27,14 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 ```
 
 ## Decisions
-- One model call per utterance writes `{addressed, say, actions, then}`, constrained by a GBNF grammar whose
-  device/action names are the ones the proxy lists right now. Generation stops at `"addressed": false`.
+- One model call per utterance writes `{addressed, reasoning, intent, possible, say, actions, then}`, constrained
+  by a GBNF grammar whose device/action names are the ones the proxy lists right now. Generation stops at
+  `"addressed": false`. **Reason first, then answer** (owner's call): `reasoning` (12–300 chars) says what's
+  asked, what the context says and which action fits or that none does. `possible: false` → the grammar only
+  allows `actions: []` (no substitute action, e.g. opening an app when asked to close it); the say explains.
+  Reasoning is shown in the debug UI and kept out of the history (an empty one in the history got copied).
+- Greedy grammar sampling checks only the best token against the grammar (full vocabulary pass only when it's
+  rejected): 17 → 75 tok/s on the GPU with Qwen's 248k vocabulary. Turns with reasoning: 0.8–1.6 s (4B, GPU).
 - `say` is spoken as soon as it's complete in the stream (actions still generating), but only for final text.
 - Speculative start on the live text at `speech_end`; the final transcript confirms or restarts. Nothing is
   said or done on unconfirmed words.
