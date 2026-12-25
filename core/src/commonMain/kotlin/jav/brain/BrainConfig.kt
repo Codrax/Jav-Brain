@@ -12,6 +12,8 @@ data class ModelConfig(
     val contextSize: Int = 4096,
     /** local: CPU threads, 0 = pick for this device. */
     val threads: Int = 0,
+    /** local: layers on the GPU when the build has one (desktop Vulkan build). -1 = all, 0 = CPU only. */
+    val gpuLayers: Int = -1,
     /** openai: base URL up to /v1, e.g. http://127.0.0.1:11434/v1 (Ollama) or https://api.openai.com/v1. */
     val url: String = "",
     /** openai: model name on that server. */

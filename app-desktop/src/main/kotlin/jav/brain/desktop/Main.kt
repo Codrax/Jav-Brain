@@ -101,7 +101,7 @@ fun main(args: Array<String>) {
         "openai" -> OpenAiLlm(config.model, System::currentTimeMillis)
         else -> {
             val f = File(config.model.path).let { if (it.isAbsolute) it else File(modelDir, config.model.path) }
-            LocalLlm.open(f.absolutePath, config.model.contextSize, config.model.threads) { startup += it }
+            LocalLlm.open(f.absolutePath, config.model.contextSize, config.model.threads, { startup += it }, config.model.gpuLayers)
         }
     }
 

@@ -25,9 +25,14 @@ val jdkHome = javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersi
 val cmakeConfigure by tasks.registering(Exec::class) {
     group = "native"
     inputs.file(nativeSrc.resolve("CMakeLists.txt"))
+    inputs.property("cpuOnly", providers.gradleProperty("jav.cpu").orElse("false"))
     outputs.file(nativeOut.map { it.file("CMakeCache.txt") })
     environment("JAVA_HOME", jdkHome.get())
-    commandLine("cmake", "-S", nativeSrc.absolutePath, "-B", nativeOut.get().asFile.absolutePath, "-DCMAKE_BUILD_TYPE=Release")
+    // GPU (Vulkan) when the headers and the shader compiler are installed; -Pjav.cpu=true forces a CPU-only build.
+    val vulkan = providers.gradleProperty("jav.cpu").orNull != "true" &&
+        (File("/usr/include/vulkan/vulkan.h").isFile || System.getenv("VULKAN_SDK") != null) &&
+        System.getenv("PATH").orEmpty().split(File.pathSeparator).any { File(it, "glslc").canExecute() || File(it, "glslc.exe").isFile }
+    commandLine("cmake", "-S", nativeSrc.absolutePath, "-B", nativeOut.get().asFile.absolutePath, "-DCMAKE_BUILD_TYPE=Release", "-DJAV_VULKAN=${if (vulkan) "ON" else "OFF"}")
 }
 
 val buildNative by tasks.registering(Exec::class) {

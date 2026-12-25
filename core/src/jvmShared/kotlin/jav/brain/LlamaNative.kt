@@ -22,7 +22,7 @@ object LlamaNative {
 
     fun interface PieceCallback { fun onPiece(utf8: ByteArray): Boolean }
 
-    external fun init(modelPath: String, nCtx: Int, nThreads: Int): Long
+    external fun init(modelPath: String, nCtx: Int, nThreads: Int, gpuLayers: Int): Long
     external fun free(handle: Long)
     external fun systemInfo(): String
     external fun complete(handle: Long, prefix: String, suffix: String, grammar: String, maxTokens: Int, temperature: Float, callback: PieceCallback): String
@@ -77,12 +77,12 @@ class LocalLlm private constructor(private var handle: Long, modelFile: String, 
         fun defaultThreads() = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 8)
 
         /** Loads the library and the model; on failure returns a [MissingLlm] saying why. */
-        fun open(path: String, contextSize: Int, threads: Int, log: (String) -> Unit = {}): Llm {
+        fun open(path: String, contextSize: Int, threads: Int, log: (String) -> Unit = {}, gpuLayers: Int = -1): Llm {
             try { LlamaNative.load() } catch (e: Throwable) { return MissingLlm("libjavllama not loaded: ${e.message}") }
             if (!java.io.File(path).isFile) return MissingLlm("model not found: $path")
             val t = if (threads > 0) threads else defaultThreads()
             val t0 = System.currentTimeMillis()
-            val h = LlamaNative.init(path, contextSize, t)
+            val h = LlamaNative.init(path, contextSize, t, gpuLayers)
             if (h == 0L) return MissingLlm("llama.cpp could not load $path")
             val info = LlamaNative.systemInfo()
             log("llama.cpp: model loaded in ${System.currentTimeMillis() - t0} ms, $t threads · $info")

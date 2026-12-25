@@ -55,6 +55,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - Knowledge: hash check on every prompt via the proxy (`GET /knowledge?hash=`), last copy persisted.
 - Android: the model is NOT in the APK (1.3 GB); `pushModel` puts it in `/sdcard/Android/data/com.codrutsoft.jav.brain/files/models/`.
   App ID `com.codrutsoft.jav.brain` for debug and release. 4 threads (3–6 measured the same on the S23).
+- Desktop GPU: `buildNative` builds llama.cpp with Vulkan when `/usr/include/vulkan/vulkan.h` and `glslc` exist
+  (`-Pjav.cpu=true` forces CPU). `ModelConfig.gpuLayers` -1 = all layers on the GPU. On the owner's RX 6650 XT
+  the 4B answers in ~1–2 s a turn (CPU: 3–4 s) and the system prompt is read in ~1 s (CPU: ~10 s).
+  Android stays CPU (gpuLayers 0, no Vulkan build).
 - Ports: brain 7740. VA control 7701, VPU 7710, proxy 7720.
 
 ## Next

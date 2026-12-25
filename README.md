@@ -15,7 +15,7 @@ VA (wake word) ─► VPU (Whisper: live words + transcripts) ─► BRAIN ─�
 ```bash
 git submodule update --init           # llama.cpp
 ./scripts/fetch-models.sh             # 1.3 GB
-./gradlew :app-desktop:runDebug       # with the debug window (type to Jav in the Dashboard)
+./gradlew :app-desktop:runDebug       # with the debug window (GPU via Vulkan if vulkan-headers + glslc are installed) (type to Jav in the Dashboard)
 ./gradlew :app-desktop:run --args="--cap https://127.0.0.1:7720 --cap-password …"
 ```
 One-off: `--say "Jav, open YouTube"` (actions run!), `--bench bench/utterances.txt --fake-devices` (nothing runs).

@@ -64,7 +64,7 @@ object BrainHolder {
                     val f = File(config.model.path).let { if (it.isAbsolute) it else File(modelDir(app), config.model.path) }
                     _status.value = "Loading ${f.name}…"
                     // 4 threads: the big cores of a phone SoC (little cores slow llama.cpp down).
-                    LocalLlm.open(f.absolutePath, config.model.contextSize, if (config.model.threads > 0) config.model.threads else 4) { startup += it }
+                    LocalLlm.open(f.absolutePath, config.model.contextSize, if (config.model.threads > 0) config.model.threads else 4, { startup += it }, 0)
                 }
             }
             lateinit var b: Supervisor

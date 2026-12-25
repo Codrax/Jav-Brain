@@ -28,6 +28,12 @@ if (ANDROID)
     endif()
 endif()
 
+# Desktop GPU: -DJAV_VULKAN=ON (needs vulkan-headers + glslc). app-desktop turns it on when both are there.
+option(JAV_VULKAN "Build llama.cpp with the Vulkan backend" OFF)
+if (JAV_VULKAN AND NOT ANDROID)
+    set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+endif()
+
 add_subdirectory(llama.cpp)
 
 find_package(JNI QUIET)   # desktop only; the NDK provides jni.h itself

@@ -97,11 +97,12 @@ bool feed(Jav * j, std::vector<llama_token> & toks) {
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_jav_brain_LlamaNative_init(JNIEnv * env, jobject, jstring jpath, jint nCtx, jint nThreads) {
+JNIEXPORT jlong JNICALL Java_jav_brain_LlamaNative_init(JNIEnv * env, jobject, jstring jpath, jint nCtx, jint nThreads, jint gpuLayers) {
     static bool backend = false;
     if (!backend) { llama_backend_init(); backend = true; }
     std::string path = jstr(env, jpath);
     auto mp = llama_model_default_params();
+    mp.n_gpu_layers = gpuLayers < 0 ? 999 : gpuLayers;   // ignored by a CPU-only build
     llama_model * model = llama_model_load_from_file(path.c_str(), mp);
     if (!model) return 0;
     auto cp = llama_context_default_params();
