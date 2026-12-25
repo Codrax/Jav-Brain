@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -49,6 +50,8 @@ class Supervisor(
     digestCache: DigestCache = NoDigestCache,
     /** Rewrites relative dates in a fact before it's saved ("next Tuesday" → "on Tuesday 29 December 2026"). */
     private val absoluteDates: (String) -> String = { it },
+    /** Other brains through the proxy (messages, who answers a shared wake word). Null = alone. */
+    private val network: () -> BrainNetwork? = { null },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val inbox = Channel<Utterance>(Channel.UNLIMITED)
@@ -97,7 +100,38 @@ class Supervisor(
         @Volatile var turnId = 0L
     }
 
+    /** Sessions another brain answers (the proxy's referee): this one stays out of them. */
+    private val quiet = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+    /** Wake claims still waiting for the referee, per session. */
+    private val verdicts = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    @Volatile var peers: List<String> = emptyList()
+        private set
+
+    private fun startNetwork() {
+        scope.launch {   // presence
+            while (true) {
+                network()?.let { n -> runCatching {
+                    val now = n.hello().filter { it != "Jav on ${config.deviceId}" }
+                    if (now != peers) { peers = now; refreshDevices(force = true) }   // another Jav came or went
+                } }
+                delay(10_000)
+            }
+        }
+        scope.launch {   // inbox: messages from other brains become input
+            while (true) {
+                val n = network()
+                if (n == null) { delay(5_000); continue }
+                val msgs = runCatching { n.inbox(25_000) }.getOrElse { delay(5_000); emptyList() }
+                for (m in msgs) {
+                    log(LogLevel.INFO, "message from ${m.fromName}: \"${m.text}\"")
+                    inbox.trySend(Utterance(sessionId, "Message from ${m.fromName}: ${m.text}", "peer", null, null, config.deviceId).also { it.final.complete(null) })
+                }
+            }
+        }
+    }
+
     fun start() {
+        startNetwork()
         loop = scope.launch { for (u in inbox) runCatching { handle(u) }.onFailure { if (it is CancellationException) throw it; log(LogLevel.ERROR, "turn failed: ${it.message}") } }
         scope.launch {
             refreshDevices(force = true)
@@ -115,7 +149,7 @@ class Supervisor(
 
     fun onEvent(e: BrainEvent) {
         when (e.type) {
-            "live" -> if (!isEcho(e.audioStart, e.audioEnd)) _live.value = e
+            "live" -> if (!isEcho(e.audioStart, e.audioEnd) && e.sessionId !in quiet) _live.value = e
             "session" -> onSession(e)
             "transcript" -> onTranscript(e)
         }
@@ -135,6 +169,7 @@ class Supervisor(
                 sessionId = e.sessionId
                 e.timestamp.takeIf { it > 0 }?.let { t -> synchronized(wakes) { wakes.addLast(t); while (wakes.size > 10) wakes.removeFirst() } }
                 scope.launch { deviceContext(maxAgeMs = 0) }   // ready by the time the user stops talking
+                e.sessionId?.let { sid -> claimWake(sid, e.score ?: 0.0) }
                 log(LogLevel.INFO, "session ${e.sessionId?.take(8)} woke (${e.keyword ?: "?"})")
             }
             "speech_end" -> {
@@ -151,6 +186,32 @@ class Supervisor(
                 log(LogLevel.INFO, "session ${e.sessionId?.take(8)} ended (${e.event})")
             }
         }
+    }
+
+    /** Asks the proxy's referee whether this brain answers the wake word, or another one that heard it too. */
+    private fun claimWake(sid: String, score: Double) {
+        val n = network() ?: return
+        val verdict = CompletableDeferred<Boolean>()
+        verdicts[sid] = verdict
+        scope.launch {
+            val v = n.claim(score)
+            if (v == null || v.lead) {
+                if (v != null && v.claims > 1) log(LogLevel.INFO, "${v.claims} Javs heard it: this one answers")
+                verdict.complete(true)
+            } else {
+                quiet += sid
+                while (quiet.size > 50) quiet.remove(quiet.first())
+                log(LogLevel.INFO, "${v.winnerName} answers this one: staying quiet")
+                verdict.complete(false)
+                runCatching { session()?.end() }
+            }
+        }
+    }
+
+    private suspend fun isQuiet(sid: String?): Boolean {
+        if (sid == null) return false
+        verdicts[sid]?.let { withTimeoutOrNull(3_000) { it.await() } }
+        return sid in quiet
     }
 
     private fun onTranscript(e: BrainEvent) {
@@ -187,6 +248,7 @@ class Supervisor(
     // ------------------------------------------------------------------ one utterance
 
     private suspend fun handle(u: Utterance) {
+        if (isQuiet(u.sessionId)) { log(LogLevel.DEBUG, "another Jav answers session ${u.sessionId?.take(8)}: ignored \"${u.text}\""); return }
         val t0 = clock()
         var text = u.text
         val turnId = nextTurnId++
@@ -199,7 +261,8 @@ class Supervisor(
         var saidEarly: String? = null
         val early: (String, String) -> Unit = { s, kind -> saidEarly = s; scope.launch { say(u.sessionId, s, kind) } }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
-        var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord, u.deviceId)
+        val forAddressed = u.source == "peer" || u.source == "manual"
+        var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord, u.deviceId, forAddressed)
         if (u.source == "live") {
             update(turnId) { it.copy(status = "waiting for transcript", decision = attempt.decision, raw = attempt.raw) }
             _state.value = "waiting"
@@ -311,7 +374,7 @@ class Supervisor(
 
     /** One model call. [text] = new transcript (or null when [extra] carries action results). */
     private suspend fun decide(text: String?, extra: List<Msg>, earlySay: ((String, String) -> Unit)? = null, wakeWord: Boolean = false,
-                               heardOn: String = ""): Attempt {
+                               heardOn: String = "", forAddressed: Boolean = false): Attempt {
         refreshDevices(force = false)
         val k = knowledge.current()
         knowledgeInfo = knowledge.description
@@ -327,7 +390,8 @@ class Supervisor(
         val before = memory.summaryLines
         if (!memory.fit(budget)) log(LogLevel.WARN, "the current exchange alone is near the context limit")
         if (memory.summaryLines != before) log(LogLevel.INFO, "compressed the conversation: ${memory.summaryLines} earlier exchanges summarized")
-        val grammar = PromptBuilder.grammar(devices)
+        // Typed to Jav, or a message from another Jav: always meant for this one.
+        val grammar = PromptBuilder.grammar(devices, forceAddressed = forAddressed)
         var said = false
         val onText: (String) -> Boolean = { partial ->
             if (earlySay != null && !said) DecisionParser.earlySay(partial)?.let {
@@ -426,7 +490,7 @@ class Supervisor(
         if (clock() - ctxAt < maxAgeMs) return ctxText
         val g = gateway() ?: return null
         refreshDevices(force = false)
-        val online = _devices.value.filter { it.connected && it.kind != "memory" }
+        val online = _devices.value.filter { it.connected && it.kind != "memory" && it.kind != "Jav" }
         val text = if (online.isEmpty()) "none reachable." else coroutineScope {
             online.map { d ->
                 async {

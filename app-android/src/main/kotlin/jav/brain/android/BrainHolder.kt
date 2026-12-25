@@ -70,9 +70,9 @@ object BrainHolder {
                 }
             }
             lateinit var b: Supervisor
-            val cap = if (config.capUrl.isNotBlank()) CapClient(config.capUrl, config.capPassword, config.capFingerprint) { fp ->
+            val cap = if (config.capUrl.isNotBlank()) CapClient(config.capUrl, config.capPassword, config.capFingerprint, { fp ->
                 b.log(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run")
-            } else null
+            }, brainId = config.deviceId, brainName = "Jav on ${config.deviceId}") else null
             val cache = File(app.filesDir, "brain-knowledge.json")
             val fallback = DefaultKnowledge.of(config)
             val knowledge = if (cap != null && config.knowledgeSync) ProxyKnowledge(
@@ -87,7 +87,7 @@ object BrainHolder {
             val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
             b = Supervisor(config, llm, { cap }, knowledge, { session }, MultiOutput(sinks) { b.log(LogLevel.WARN, it) },
                 System::currentTimeMillis, { LocalDateTime.now().format(fmt) },
-                FileDigestCache(File(app.filesDir, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) })
+                FileDigestCache(File(app.filesDir, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) }, network = { cap })
             logJob = scope.launch {
                 b.logEvents.collect {
                     when (it.level) {

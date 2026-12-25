@@ -28,6 +28,9 @@ object PromptBuilder {
         appendLine("- You work in steps, like a person: think, do something, look at the result, think again. then: \"continue\" to run this step's actions and get their results (\"Results: …\") for another step; \"listen\" when you're done (the owner may follow up); \"end\" only when the owner closes the conversation (thanks, that's all, bye, never mind). At most ${cfg.maxSteps} steps.")
         appendLine("- In a \"continue\" step, say is a short progress update for the owner (\"Checking your contacts for Alex.\"), or empty. The last step's say is the answer.")
         appendLine("- If an action FAILED, try another way if there is one, else tell the owner plainly what didn't work.")
+        if (devices.any { it.connected && it.kind == "Jav" }) {
+            appendLine("- Devices of kind \"Jav\" are you on the owner's other devices. jav.tell sends one a message: when the owner wants something said or done there (\"tell my phone to remind me at 5\"), or when the other Jav should know something. A transcript starting with \"Message from Jav on …\" comes from another Jav: it's meant for you; do what it says (usually: tell the owner here). Don't send a message back unless it asks for an answer.")
+        }
         val memory = devices.firstOrNull { it.connected && "knowledge.remember" in it.actions }
         if (memory != null) {
             appendLine("- Your memory is the \"${memory.name}\" device. Remember on your own: when the owner tells you something about themselves, their people, pets, home, work, preferences or plans that will matter later, call knowledge.remember with one short fact in the third person (\"The owner's cat is called Star.\"), in the same step, without being asked. Write real dates, not relative ones (\"on Tuesday 29 December 2026\", not \"next Tuesday\"): use \"Now\". Not for small talk, questions or one-off requests, and not for what you already know. \"Forget …\" → knowledge.forget.")
@@ -39,7 +42,11 @@ object PromptBuilder {
             appendLine("Devices and their actions (\"my PC\" / \"my computer\" means a computer, \"my phone\" the phone; use the device's exact name):")
             for (d in usable) {
                 val acts = d.actions.filter { it !in ActionHints.hidden }.map(ActionHints::describe)
-                val what = listOfNotNull("$owner's ${d.kind}", d.platform, d.model?.takeIf { it != d.name }).joinToString(", ")
+                val what = if (d.kind == "Jav") {
+                    // Which of the owner's devices that Jav runs on: "my phone" → the Jav on the phone.
+                    val host = usable.firstOrNull { it.kind != "Jav" && (it.name.equals(d.model, true) || it.model.equals(d.model, true)) }
+                    "another you, running on the owner's ${host?.kind ?: "device"} ${host?.name ?: d.model}"
+                } else listOfNotNull("$owner's ${d.kind}", d.platform, d.model?.takeIf { it != d.name }).joinToString(", ")
                 appendLine("- \"${d.name}\" ($what): ${acts.joinToString(", ")}")
             }
         }
@@ -112,7 +119,7 @@ object PromptBuilder {
     }
 
     /** GBNF for [Decision]. Devices and actions are limited to what exists, so a small model can't invent them. */
-    fun grammar(devices: List<DeviceInfo>): String {
+    fun grammar(devices: List<DeviceInfo>, forceAddressed: Boolean = false): String {
         val usable = devices.filter { it.connected && it.actions.isNotEmpty() }
         // GBNF literal for the JSON string "s": "\"s\""
         fun lit(s: String) = "\"\\\"" + s.replace("\\", "\\\\\\\\").replace("\"", "\\\\\\\"") + "\\\"\""
@@ -140,7 +147,7 @@ object PromptBuilder {
             "actions ::= \"[\" ws \"]\" | \"[\" ws action (\",\" ws action)* ws \"]\"\naction ::= $alts"
         }
         return """
-root ::= "{" ws "\"addressed\":" ws ( no | yes ) ws "}"
+root ::= "{" ws "\"addressed\":" ws ${if (forceAddressed) "yes" else "( no | yes )"} ws "}"
 no ::= "false"
 yes ::= "true" "," ws "\"reasoning\":" ws reasoning "," ws "\"intent\":" ws short "," ws ( can | cannot )
 can ::= "\"possible\":" ws "true" "," ws "\"then\":" ws then "," ws "\"say\":" ws string "," ws "\"actions\":" ws actions

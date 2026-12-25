@@ -108,9 +108,9 @@ fun main(args: Array<String>) {
     }
 
     lateinit var brain: Supervisor
-    fun newCap(c: BrainConfig) = if (c.capUrl.isNotBlank()) CapClient(c.capUrl, c.capPassword, c.capFingerprint) { fp ->
+    fun newCap(c: BrainConfig) = if (c.capUrl.isNotBlank()) CapClient(c.capUrl, c.capPassword, c.capFingerprint, { fp ->
         brain.log(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run. Pin it: \"capFingerprint\": \"$fp\"")
-    } else null
+    }, brainId = c.deviceId, brainName = "Jav on ${c.deviceId}") else null
     // Replaced when Settings → Apply changes the proxy (no restart needed for that).
     var cap = newCap(config)
     val dry = "bench" in opts || "fake-devices" in opts
@@ -130,7 +130,7 @@ fun main(args: Array<String>) {
     val output = MultiOutput(sinks) { brain.log(LogLevel.WARN, it) }
 
     val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
-    brain = Supervisor(config, llm, gateway, knowledge, { session }, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) }, FileDigestCache(File(configFile.absoluteFile.parentFile, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) })
+    brain = Supervisor(config, llm, gateway, knowledge, { session }, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) }, FileDigestCache(File(configFile.absoluteFile.parentFile, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) }, network = { if (dry) null else cap })
 
     startup.forEach { brain.log(LogLevel.DEBUG, it) }
     if (!llm.ready) brain.log(LogLevel.ERROR, "model not ready: ${llm.name}")

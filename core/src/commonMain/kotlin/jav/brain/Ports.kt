@@ -18,6 +18,22 @@ interface DeviceGateway : AutoCloseable {
     override fun close() {}
 }
 
+/** A message from another brain (another Jav instance), through the proxy. */
+data class PeerMessage(val from: String, val fromName: String, val text: String)
+
+/** Who answers a wake word several brains heard (the proxy's referee). */
+data class WakeVerdict(val lead: Boolean, val winnerName: String, val claims: Int)
+
+/** Other brains, through the proxy: presence, an inbox, and the wake referee. */
+interface BrainNetwork {
+    /** "I'm online": also lists the others. */
+    suspend fun hello(): List<String>
+    /** Waits up to [waitMs] for messages. */
+    suspend fun inbox(waitMs: Long): List<PeerMessage>
+    /** Heard the wake word with this confidence: answer, or stay quiet? Null if the proxy can't be asked. */
+    suspend fun claim(score: Double): WakeVerdict?
+}
+
 /** Voice activation's session control. */
 interface SessionControl {
     suspend fun extend(ms: Long)

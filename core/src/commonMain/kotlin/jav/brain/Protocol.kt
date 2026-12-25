@@ -30,6 +30,8 @@ data class BrainEvent(
     /** type=session: wake | speech_end | speech_resume | extended | sleep */
     val event: String? = null,
     val keyword: String? = null,
+    /** Wake word confidence (session wake events): the proxy's referee uses it. */
+    val score: Double? = null,
 )
 
 /** The model's decision for one utterance. */

@@ -3,6 +3,7 @@ package jav.brain
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -31,7 +32,10 @@ import javax.net.ssl.X509TrustManager
 class CapClient(
     private val url: String, private val password: String, private val fingerprint: String,
     private val onFirstUse: (String) -> Unit = {},
-) : DeviceGateway {
+    /** This brain on the proxy's brain bus: id (its device id) and a display name ("Jav on codrut-desktop"). */
+    private val brainId: String = "",
+    private val brainName: String = "",
+) : DeviceGateway, BrainNetwork {
     private val http = HttpClient(CIO) {
         install(HttpTimeout) { requestTimeoutMillis = 65_000; connectTimeoutMillis = 3_000 }
         expectSuccess = false
@@ -64,6 +68,55 @@ class CapClient(
         return token!!
     }
 
+    private suspend fun postJson(path: String, body: JsonObject, timeoutMs: Long = 10_000): Pair<HttpStatusCode, String> {
+        val t = auth()
+        val res = http.post("$base$path") {
+            header("Authorization", "Bearer $t"); contentType(ContentType.Application.Json); setBody(body.toString())
+            timeout { requestTimeoutMillis = timeoutMs }
+        }
+        return res.status to res.bodyAsText()
+    }
+
+    // ---- BrainNetwork: other brains through the proxy
+
+    override suspend fun hello(): List<String> {
+        if (brainId.isEmpty()) return emptyList()
+        val (st, body) = postJson("/brains/hello", buildJsonObject {
+            put("id", JsonPrimitive(brainId)); put("name", JsonPrimitive(brainName)); put("device", JsonPrimitive(brainId))
+        })
+        if (st != HttpStatusCode.OK) error("proxy /brains/hello → $st")
+        return BrainJson.parseToJsonElement(body).jsonObject["peers"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+    }
+
+    override suspend fun inbox(waitMs: Long): List<PeerMessage> {
+        val t = auth()
+        val res = http.get("$base/brains/$brainId/inbox?wait=$waitMs") {
+            header("Authorization", "Bearer $t"); timeout { requestTimeoutMillis = waitMs + 10_000 }
+        }
+        if (res.status != HttpStatusCode.OK) error("proxy inbox → ${res.status}")
+        return BrainJson.parseToJsonElement(res.bodyAsText()).jsonArray.map { e ->
+            val o = e.jsonObject
+            PeerMessage(o["from"]!!.jsonPrimitive.content, o["fromName"]!!.jsonPrimitive.content, o["text"]!!.jsonPrimitive.content)
+        }
+    }
+
+    override suspend fun claim(score: Double): WakeVerdict? = runCatching {
+        val (st, body) = postJson("/brains/claim", buildJsonObject { put("id", JsonPrimitive(brainId)); put("score", JsonPrimitive(score)) }, 5_000)
+        if (st != HttpStatusCode.OK) return null
+        val o = BrainJson.parseToJsonElement(body).jsonObject
+        WakeVerdict(o["lead"]!!.jsonPrimitive.booleanOrNull == true, o["winnerName"]!!.jsonPrimitive.content, o["claims"]!!.jsonPrimitive.content.toInt())
+    }.getOrNull()
+
+    /** The other brains online, as devices with one action (jav.tell). */
+    private suspend fun peerDevices(): List<DeviceInfo> = runCatching {
+        val (st, body) = getJson("/brains")
+        if (st != HttpStatusCode.OK) return emptyList()
+        BrainJson.parseToJsonElement(body).jsonArray.map { it.jsonObject }
+            .filter { it["id"]!!.jsonPrimitive.content != brainId }
+            .map { o -> DeviceInfo(BRAIN_PREFIX + o["id"]!!.jsonPrimitive.content, o["name"]!!.jsonPrimitive.content, "brain", true, listOf("jav"), listOf("jav.tell"),
+                model = o["device"]?.jsonPrimitive?.content) }
+    }.getOrDefault(emptyList())
+
     private suspend fun getJson(path: String): Pair<HttpStatusCode, String> {
         val t = auth()
         var res = http.get("$base$path") { header("Authorization", "Bearer $t") }
@@ -75,7 +128,7 @@ class CapClient(
     override suspend fun devices(): List<DeviceInfo> {
         val (st, body) = getJson("/clients")
         if (st != HttpStatusCode.OK) error("proxy /clients → $st")
-        return BrainJson.parseToJsonElement(body).jsonArray.map { e ->
+        return peerDevices() + BrainJson.parseToJsonElement(body).jsonArray.map { e ->
             val o = e.jsonObject
             val uuid = o["uuid"]!!.jsonPrimitive.content
             val connected = o["connected"]?.jsonPrimitive?.booleanOrNull == true
@@ -93,6 +146,15 @@ class CapClient(
     }
 
     override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+        // Another brain: jav.tell goes to its inbox on the proxy.
+        if (uuid.startsWith(BRAIN_PREFIX)) {
+            val text = (args["text"] as? JsonPrimitive)?.content ?: return ActionOutcome("", action, false, error = "missing text")
+            val (st, body) = postJson("/brains/${uuid.removePrefix(BRAIN_PREFIX)}/message", buildJsonObject {
+                put("from", JsonPrimitive(brainId)); put("text", JsonPrimitive(text))
+            })
+            return if (st == HttpStatusCode.OK) ActionOutcome("", action, true, buildJsonObject { put("delivered", JsonPrimitive(true)) })
+            else ActionOutcome("", action, false, error = runCatching { BrainJson.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull() ?: "proxy: $st")
+        }
         val t = auth()
         val res = http.post("$base/clients/$uuid/control") {
             header("Authorization", "Bearer $t")
@@ -119,6 +181,8 @@ class CapClient(
     }
 
     override fun close() = http.close()
+
+    companion object { const val BRAIN_PREFIX = "brain:" }
 }
 
 /**

@@ -20,6 +20,7 @@ data class DeviceInfo(
         "android", "ios" -> "phone"
         "linux", "windows", "macos", "mac" -> "computer"
         "knowledge" -> "memory"
+        "brain" -> "Jav"
         else -> "device"
     }
 }
@@ -31,6 +32,7 @@ object ActionHints {
     val stringArgs: Map<String, List<String>> = mapOf(
         "launch.app" to listOf("name"),
         "knowledge.remember" to listOf("fact"),
+        "jav.tell" to listOf("text"),
         "knowledge.forget" to listOf("fact"),
         "launch.close" to listOf("name"),
         "window.close" to listOf("match"),
@@ -72,6 +74,7 @@ object ActionHints {
         "android-message.list" to "",
         "launch.close" to "name: the app to close",
         "knowledge.remember" to "fact: one short sentence about the owner, third person",
+        "jav.tell" to "text: a message for that Jav; it tells the owner there or acts on it",
         "knowledge.forget" to "fact: words from the fact to forget",
         "window.close" to "match: the app or window to close",
         "android-install.uninstall" to "package",

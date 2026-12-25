@@ -61,3 +61,8 @@ Status:
  "modelReady":true,"capConnected":true,"devices":2,"knowledge":"synced 3f9a… · ok","sessionId":null,"now":…}
 ```
 `state`: idle | thinking | waiting (for the final transcript) | acting.
+
+## Other brains
+Through the proxy (Jav-CAP/PROTOCOL.md, "Brains"): presence every 10 s, an inbox, `jav.tell {text}` towards the
+others, and the wake referee. A message from another brain becomes input `Message from Jav on <device>: <text>`
+(turn source `peer`). Session events carry `score` (wake word confidence) for the referee.

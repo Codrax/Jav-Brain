@@ -86,6 +86,13 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   get/list are hidden. Relative dates in saved facts are rewritten in code (RelativeDates: the 4B ignored the
   rule). Facts beyond 1/8 of the context are compressed by the model once per knowledge hash (KnowledgeDigest,
   persisted in brain-knowledge-digest.json / app storage); until it's ready, the newest facts that fit.
+- **Other brains** (through the proxy's /brains, owner's design): each brain says hello every 10 s (id = its
+  deviceId, name "Jav on <deviceId>"), reads its inbox (long poll) and lists the other brains as devices of kind
+  "Jav" with `jav.tell {text}`, described as running on the owner's phone/computer. A message arrives as input
+  "Message from Jav on …" (source peer; typed and peer input are grammar-forced addressed).
+- **Who answers a shared wake word:** on a VA wake event the brain claims it at the proxy with the wake score
+  (VPU passes it). Losing → the session is quiet: no thinking, no output, the VA session is ended. Proxy
+  unreachable or alone → this brain answers.
 - Context: `contextSize` 0 = auto: 16384 on the PC, 8192 on the phone (old saved 4096 → auto).
 - Android: the model is NOT in the APK (1.3 GB); `pushModel` puts it in `/sdcard/Android/data/com.codrutsoft.jav.brain/files/models/`.
   App ID `com.codrutsoft.jav.brain` for debug and release. 4 threads (3–6 measured the same on the S23).

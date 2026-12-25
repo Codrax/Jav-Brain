@@ -345,3 +345,50 @@ class KnowledgeDigestTest {
         assertEquals(listOf("a"), d.linesFor(Knowledge(hash = "h2", facts = listOf("a"))), "small knowledge goes in as it is")
     }
 }
+
+class BrainNetworkTest {
+    private class Net(val lead: Boolean) : BrainNetwork {
+        val messages = kotlinx.coroutines.channels.Channel<PeerMessage>(10)
+        override suspend fun hello() = listOf("Jav on phone")
+        override suspend fun inbox(waitMs: Long): List<PeerMessage> =
+            kotlinx.coroutines.withTimeoutOrNull(waitMs) { listOf(messages.receive()) } ?: emptyList()
+        override suspend fun claim(score: Double) = WakeVerdict(lead, if (lead) "Jav on PC" else "Jav on phone", 2)
+    }
+    private class Ends : SessionControl { var ended = 0; override suspend fun extend(ms: Long) {}; override suspend fun end() { ended++ } }
+
+    private fun brain(net: Net, session: Ends, llm: FakeLlm, out: FakeOutput) = Supervisor(BrainConfig(deviceId = "PC"), llm, { null },
+        StaticKnowledge(Knowledge(personality = "p")), { session }, out, { System.currentTimeMillis() }, { "now" }, network = { net }).also { it.start() }
+
+    @Test fun losingTheWakeWordMeansQuiet() = runBlocking {
+        val s = Ends(); val out = FakeOutput()
+        val llm = FakeLlm { """{"addressed":true,"reasoning":"x","intent":"x","possible":true,"then":"listen","say":"Hi!","actions":[]}""" }
+        val b = brain(Net(lead = false), s, llm, out)
+        b.onEvent(BrainEvent("session", "s1", event = "wake", score = 0.7, timestamp = System.currentTimeMillis()))
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what time is it?"))
+        delay(500)
+        assertTrue(out.said.isEmpty(), "the other Jav answers")
+        assertTrue(llm.prompts.isEmpty(), "no thinking either")
+        assertEquals(1, s.ended)
+    }
+
+    @Test fun winningAnswersNormally() = runBlocking {
+        val s = Ends(); val out = FakeOutput()
+        val llm = FakeLlm { """{"addressed":true,"reasoning":"x","intent":"x","possible":true,"then":"listen","say":"Hi!","actions":[]}""" }
+        val b = brain(Net(lead = true), s, llm, out)
+        b.onEvent(BrainEvent("session", "s1", event = "wake", score = 0.9, timestamp = System.currentTimeMillis()))
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav, hi"))
+        withTimeout(5_000) { while (out.said.isEmpty()) delay(10) }
+        assertEquals(listOf("Hi!"), out.said)
+        assertEquals(0, s.ended)
+    }
+
+    @Test fun messageFromAnotherJavBecomesInput() = runBlocking {
+        val net = Net(lead = true); val out = FakeOutput()
+        val llm = FakeLlm { p -> """{"addressed":true,"reasoning":"Another Jav asks me to remind the owner.","intent":"relay","possible":true,"then":"listen","say":"Your PC says: call Ana at five.","actions":[]}""" }
+        val b = brain(net, Ends(), llm, out)
+        net.messages.send(PeerMessage("pc", "Jav on codrut-desktop", "Remind the owner to call Ana at five."))
+        withTimeout(5_000) { while (out.said.isEmpty()) delay(10) }
+        assertTrue(llm.prompts.first().messages.last().content.contains("Message from Jav on codrut-desktop: Remind the owner to call Ana at five."))
+        assertEquals("peer", b.turns.value.first().source)
+    }
+}
