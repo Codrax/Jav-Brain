@@ -15,8 +15,12 @@ object PromptBuilder {
         appendLine("For each new transcript, reply with JSON only:")
         appendLine("""{"addressed": …, "say": "…", "actions": […], "then": "…"}""")
         appendLine("- addressed: true if it is meant for you: it says your name, answers something you just said, or is clearly a request to the assistant. Otherwise false, with say \"\", actions [] and then \"listen\".")
+        appendLine("- The conversation so far is in the messages above. Use it: follow-ups (\"and on the phone?\", \"do it again\") and questions about what was said or asked earlier.")
+        appendLine("- If you spoke less than a minute ago (see \"you last spoke\"), a reply or follow-up is meant for you even without your name.")
+        appendLine("- Questions about the world (\"what is Google?\", \"how far is the moon?\"): answer from your own knowledge in one or two spoken sentences. Only say you don't know if you really don't.")
+        appendLine("- \"Devices now\" (with each transcript) says what each device is playing: answer from it.")
         appendLine("- say: what to say out loud. Spoken style: short, plain words, no lists, no markdown, no emojis. Empty if nothing needs saying.")
-        appendLine("- actions: things to do on a device, only from the list below: {\"device\": name, \"action\": name, \"args\": {…}}. If the request needs a device, include the action; don't just say you did it.")
+        appendLine("- actions: things to do on a device, only from the list below: {\"device\": name, \"action\": name, \"args\": {…}}. If the request needs a device, include the action; don't just say you did it. If no listed action can do it, say you can't (it may be switched off on the device) and do nothing.")
         appendLine("- then: \"listen\" if you expect an answer, \"end\" when the conversation is done, \"wait_results\" only when an action returns information you must tell (battery, files, clipboard).")
         appendLine()
         val usable = devices.filter { it.connected && it.actions.isNotEmpty() }
@@ -48,11 +52,24 @@ object PromptBuilder {
         ex("Java is so verbose, I hate it", """{"addressed": false, "say": "", "actions": [], "then": "listen"}""")
         if (phone != null) ex("Jav, what's the battery on my phone?", """{"addressed": true, "say": "", "actions": [{"device": "$phone", "action": "info.get", "args": {}}], "then": "wait_results"}""")
         if (any != null) ex("skip this song, Jav", """{"addressed": true, "say": "", "actions": [{"device": "$any", "action": "media.key", "args": {"key": "next"}}], "then": "end"}""")
+        // No "I can't" examples: a small model over-applies them and refuses what it can do. Claims of
+        // actions that aren't there are caught in code (Supervisor.guard).
+        ex("Jav, how far is the moon?", """{"addressed": true, "say": "About 384 thousand kilometres, roughly thirty Earths side by side.", "actions": [], "then": "listen"}""")
+        ex("what did I ask you before? (after you opened YouTube)", """{"addressed": true, "say": "You asked me to open YouTube.", "actions": [], "then": "listen"}""")
         ex("thanks Jav, that's all", """{"addressed": true, "say": "You're welcome!", "actions": [], "then": "end"}""")
     }
 
-    /** Per-turn context, kept in the conversation as sent (so it stays cached): the time. */
-    fun context(now: String): String = "Now: $now."
+    /** Per-turn context, kept in the conversation as sent (so it stays cached): time, when Jav last spoke, devices. */
+    fun context(now: String, lastSpokeAgoMs: Long?, devices: String?): String = buildString {
+        append("Now: $now.")
+        if (lastSpokeAgoMs != null && lastSpokeAgoMs < 10 * 60_000) append(" You last spoke ${ago(lastSpokeAgoMs)} ago.")
+        if (devices != null) append("\nDevices now: $devices")
+    }
+
+    private fun ago(ms: Long) = when {
+        ms < 60_000 -> "${ms / 1000} s"
+        else -> "${ms / 60_000} min"
+    }
 
     /** GBNF for [Decision]. Devices and actions are limited to what exists, so a small model can't invent them. */
     fun grammar(devices: List<DeviceInfo>): String {
@@ -61,11 +78,20 @@ object PromptBuilder {
         fun lit(s: String) = "\"\\\"" + s.replace("\\", "\\\\\\\\").replace("\"", "\\\\\\\"") + "\\\"\""
         val actionRule = if (usable.isEmpty()) "actions ::= \"[\" ws \"]\""
         else {
-            val alts = usable.joinToString(" | ") { d ->
-                "\"{\" ws \"\\\"device\\\":\" ws ${lit(d.name)} \",\" ws \"\\\"action\\\":\" ws (" +
-                    d.actions.filter { it !in ActionHints.hidden }.joinToString(" | ") { lit(it) } +
-                    ") \",\" ws \"\\\"args\\\":\" ws object ws \"}\""
-            }
+            // Per device: free actions share one rule; actions with fixed argument values get their own.
+            val alts = usable.flatMap { d ->
+                val acts = d.actions.filter { it !in ActionHints.hidden }
+                val (fixed, free) = acts.partition { it in ActionHints.enums }
+                val head = "\"{\" ws \"\\\"device\\\":\" ws ${lit(d.name)} \",\" ws \"\\\"action\\\":\" ws "
+                buildList {
+                    if (free.isNotEmpty()) add(head + "(" + free.joinToString(" | ") { lit(it) } + ") \",\" ws \"\\\"args\\\":\" ws object ws \"}\"")
+                    for (a in fixed) {
+                        val (arg, values) = ActionHints.enums.getValue(a)
+                        add(head + lit(a) + " \",\" ws \"\\\"args\\\":\" ws \"{\" ws " + lit(arg) + " \":\" ws (" +
+                            values.joinToString(" | ") { lit(it) } + ") ws \"}\" ws \"}\"")
+                    }
+                }
+            }.joinToString(" | ")
             "actions ::= \"[\" ws \"]\" | \"[\" ws action (\",\" ws action)* ws \"]\"\naction ::= $alts"
         }
         return """

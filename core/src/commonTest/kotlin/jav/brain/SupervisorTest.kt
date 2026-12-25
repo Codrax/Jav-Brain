@@ -139,3 +139,21 @@ class ReadableTest {
         assertEquals("""{"memoryTotal":"62.6 GB","memoryFree":"7.0 GB","uptimeSeconds":"1 d 4 h","cpus":20}""", Readable.of(o).toString())
     }
 }
+
+class ClaimGuardTest {
+    @Test fun claimWithoutActionIsReplaced() = runBlocking {
+        val out = mutableListOf<String>()
+        val sink = object : OutputSink { override suspend fun emit(d: OutputDirective) { out += d.text } }
+        val llm = object : Llm {
+            override val name = "fake"; override val ready = true
+            override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean) =
+                LlmResult("""{"addressed":true,"say":"Calling 0767991435.","actions":[],"then":"wait_results"}""")
+        }
+        val b = Supervisor(BrainConfig(), llm, { null }, StaticKnowledge(Knowledge(personality = "p")), { null }, sink, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.onEvent(BrainEvent("transcript", "s", text = "Call 0767991435"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(listOf("I can't do that right now: none of your devices offers it, or it's switched off."), out)
+        assertEquals("end", b.turns.value.first().decision!!.then)
+    }
+}

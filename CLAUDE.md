@@ -37,8 +37,20 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   (not addressed) turns stay in the history, and the history is trimmed by half at once: all so the next
   prompt starts with the cached text. Facts live in the system prompt. Snapshots (not KV trimming) because
   Qwen3.5 is hybrid/recurrent.
-- Small-model lessons: examples are copied closely, so only show examples for devices that exist; results go
-  back as words with units ("memory free: 7.0 GB"), not raw JSON bytes; "Java" must be listed as NOT the name.
+- Small-model lessons: examples are copied closely (word for word, even), so only show examples for devices
+  that exist and no "I can't…" examples (the 2B then refused what it could do); results go back as words with
+  units ("memory free: 7.0 GB"), not raw JSON bytes; "Java" must be listed as NOT the name; arguments with
+  fixed values (media.key) are enum-constrained in the grammar.
+- Model choice (owner's session, bench/conversation.txt): the **2B** is fine for addressed/not and simple
+  commands but loses the thread with context, refuses or invents. The **4B** handles follow-ups, recall,
+  general questions and device results (3–4 s a turn on the PC CPU). PC default = 4B when present; the phone
+  stays on 2B for speed. Ollama's qwen3-vl:8b always "thinks" (think:false ignored in Ollama 0.33.3): unusable.
+  Letter counting fails on all of them.
+- Claims without actions ("Calling…", "Checking…", "I'll try again") are replaced in code (Supervisor.guard).
+- The model never sees shell, file write/delete, package or service changes (ActionHints.hidden): a 4B
+  improvised `process.run "dial …"`. Clients calling the proxy directly still can.
+- Per-turn context: time, "you last spoke N s ago" (follow-ups without the name count), and "Devices now"
+  (online + what's playing via media.info, fetched in parallel at wake, cached 5 s).
 - Proxy certificate: pin `capFingerprint`; empty = trust the first one seen this run (logged with the value to pin).
 - Knowledge: hash check on every prompt via the proxy (`GET /knowledge?hash=`), last copy persisted.
 - Android: the model is NOT in the APK (1.3 GB); `pushModel` puts it in `/sdcard/Android/data/com.codrutsoft.jav.brain/files/models/`.

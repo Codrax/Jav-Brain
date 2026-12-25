@@ -1,0 +1,12 @@
+# The owner's real session (2026-12-25): follow-ups without the name, recall, general knowledge, no fake claims.
+Yo Jav ## addressed, greeting
+What is Google? ## addressed (Jav just spoke), explains Google
+What music is playing on my PC? ## addressed, nothing playing (from Devices now)
+Pause the music on my phone ## addressed, media.key pause on S23
+Call 0767991435 ## addressed, can't: calls are switched off
+What was the last request I had for you? ## addressed, the call
+What devices do I have? ## addressed, codrut-desktop and S23
+And the battery on the phone? ## addressed, info.get S23 → real %
+Open Firefox on my PC ## addressed, launch.app firefox (or waterfox) on codrut-desktop
+How many letter s in pineapple? ## addressed, zero
+Who wrote Hamlet? ## addressed, Shakespeare

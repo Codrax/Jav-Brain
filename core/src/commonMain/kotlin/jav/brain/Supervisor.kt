@@ -16,6 +16,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
@@ -118,6 +124,7 @@ class Supervisor(
                     history.clear(); log(LogLevel.DEBUG, "new conversation")
                 }
                 sessionId = e.sessionId
+                scope.launch { deviceContext(maxAgeMs = 0) }   // ready by the time the user stops talking
                 log(LogLevel.INFO, "session ${e.sessionId?.take(8)} woke (${e.keyword ?: "?"})")
             }
             "speech_end" -> {
@@ -206,7 +213,7 @@ class Supervisor(
             _state.value = "idle"
             return
         }
-        var d: Decision = first
+        var d: Decision = guard(first)
         lastActivity = clock()
         if (!d.addressed) {
             // Kept in the conversation: context for what comes next, and the prompt stays cached.
@@ -242,7 +249,7 @@ class Supervisor(
                     totals = totals.plus(next)
                     val nd = next.decision ?: break
                     addHistory(res, Msg("assistant", compact(nd)))
-                    d = nd.copy(addressed = true)
+                    d = guard(nd.copy(addressed = true), afterResults = true)
                     continue
                 }
             }
@@ -272,7 +279,10 @@ class Supervisor(
         knowledgeInfo = knowledge.description
         val devices = _devices.value
         val messages = ArrayList<Msg>(history)
-        val sent = text?.let { Msg("user", "${PromptBuilder.context(nowText())}\nTranscript: \"$it\"") }
+        val sent = text?.let {
+            val ctx = PromptBuilder.context(nowText(), lastSpokeAt.takeIf { t -> t > 0 }?.let { t -> clock() - t }, deviceContext(maxAgeMs = 5_000))
+            Msg("user", "$ctx\nTranscript: \"$it\"")
+        }
         if (sent != null) messages += sent
         messages += extra
         val prompt = Prompt(PromptBuilder.system(config, k, devices), messages)
@@ -303,7 +313,10 @@ class Supervisor(
         return r
     }
 
+    @Volatile private var lastSpokeAt = 0L
+
     private suspend fun say(sessionId: String?, text: String) {
+        lastSpokeAt = clock()
         val d = OutputDirective(nextOutputId++, sessionId, "say", text.trim(), interrupt = false, createdAt = clock())
         _outputs.update { (listOf(d) + it).take(100) }
         log(LogLevel.INFO, "SAY \"${d.text}\"")
@@ -326,12 +339,65 @@ class Supervisor(
         }
     }
 
+    private var ctxText: String? = null
+    private var ctxAt = 0L
+
+    /**
+     * One line about the devices for the prompt: which are online and what each one is playing (media.info).
+     * Asked in parallel with a short timeout; cached for [maxAgeMs].
+     */
+    private suspend fun deviceContext(maxAgeMs: Long): String? {
+        if (clock() - ctxAt < maxAgeMs) return ctxText
+        val g = gateway() ?: return null
+        refreshDevices(force = false)
+        val online = _devices.value.filter { it.connected }
+        val text = if (online.isEmpty()) "none reachable." else coroutineScope {
+            online.map { d ->
+                async {
+                    val r = if ("media.info" in d.actions) withTimeoutOrNull(1_500) {
+                        runCatching { g.control(d.uuid, "media.info", JsonObject(emptyMap()), 3_000) }.getOrNull()
+                    } else null
+                    "${d.name} (${d.kind}): " + describeMedia(r)
+                }
+            }.awaitAll().joinToString("; ") + "."
+        }
+        ctxText = text; ctxAt = clock()
+        return text
+    }
+
+    private fun describeMedia(r: ActionOutcome?): String {
+        if (r == null || !r.ok) return "online"
+        val players = (r.data?.get("players") as? kotlinx.serialization.json.JsonArray)?.map { it.jsonObject } ?: emptyList()
+        if (players.isEmpty()) return "nothing playing"
+        fun str(o: JsonObject, k: String) = o[k]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+        val p = players.firstOrNull { str(it, "state") == "playing" } ?: players.first()
+        val what = listOfNotNull(str(p, "title")?.let { "\"$it\"" }, str(p, "artist")?.let { "by $it" }).joinToString(" ").ifEmpty { "something" }
+        val state = if (str(p, "state") == "playing") "playing" else "paused"
+        return "$state $what" + (str(p, "app")?.let { " in $it" } ?: "")
+    }
+
     private fun addHistory(vararg m: Msg) {
         history.addAll(m)
         // Drop the older half at once: the conversation stays cached (natively) between trims.
         val max = config.historyTurns * 2
         if (history.size > max) repeat(history.size - max / 2) { history.removeAt(0) }
     }
+
+    /**
+     * Small models sometimes say "Calling 0712…" with no action at all. Catch claims of doing something that
+     * aren't backed by an action, and say the truth instead. Also: nothing to wait for without actions.
+     */
+    private fun guard(d: Decision, afterResults: Boolean = false): Decision {
+        if (!d.addressed || d.actions.isNotEmpty()) return d
+        var out = d
+        if (d.then == "wait_results") out = out.copy(then = "listen")
+        if (!afterResults && CLAIM.containsMatchIn(d.say)) {
+            log(LogLevel.WARN, "model claimed \"${d.say}\" without an action: replaced")
+            out = out.copy(say = "I can't do that right now: none of your devices offers it, or it's switched off.", then = "end")
+        }
+        return out
+    }
+    private val CLAIM = Regex("""^\W*(ok(ay)?|sure|alright|got it)?\W*(i'?m |i am |i'll |i will )?(calling|dialing|checking|looking|searching|finding|getting|fetching|reading|showing|trying|try|retrying|opening|turning|sending|texting|locking|playing|starting|launching|setting|switching|closing|muting|unmuting|skipping|pausing|lowering|raising|moving|typing|taking|shutting|rebooting|restarting|installing|copying|writing|creating|deleting)\b""", RegexOption.IGNORE_CASE)
 
     private val NOT_ADDRESSED = """{"addressed":false,"say":"","actions":[],"then":"listen"}"""
     private fun compact(d: Decision) = BrainJson.encodeToString(Decision.serializer(), d)

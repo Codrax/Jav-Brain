@@ -25,15 +25,21 @@ data class DeviceInfo(
 
 /** How to call the DCM actions (Jav-DCM/PROTOCOL.md). The model only sees actions the device has. */
 object ActionHints {
+    /** Arguments with a fixed set of values: the grammar allows exactly these (a small model invents others). */
+    val enums: Map<String, Pair<String, List<String>>> = mapOf(
+        "media.key" to ("key" to listOf("play", "pause", "play_pause", "next", "previous", "stop")),
+    )
+
     val args = mapOf(
         "info.get" to "-> battery, memory, storage, OS",
         "notify.show" to "title?, text",
-        "browser.open" to "url",
-        "launch.app" to "command (PC) | package (Android)",
+        "browser.open" to "url: a web page",
+        "launch.app" to "start a program: command e.g. firefox, kate (PC) | package (Android)",
         "launch.open" to "path",
         "launch.list" to "query?",
         "clipboard.get" to "", "clipboard.set" to "text",
-        "media.key" to "key: play_pause|next|previous|stop",
+        "media.key" to "key: play|pause|play_pause|next|previous|stop",
+        "media.info" to "-> what's playing: app, title, artist, playing/paused",
         "media.volume" to "one of: level 0-100 | change ±% (a bit = 10) | mute true|false|toggle",
         "torch.set" to "on",
         "process.run" to "command",
@@ -52,7 +58,16 @@ object ActionHints {
         "android-install.uninstall" to "package",
     )
     /** Too heavy or useless for a voice assistant to pick by itself. */
-    val hidden = setOf("filesystem.read", "screenshot.take", "android-install.apk", "process.list", "services.list", "window.list", "launch.list")
+    /**
+     * Never offered to the model. Big outputs (read, list, screenshot), and anything that runs arbitrary or
+     * destructive commands from a possibly misheard sentence (the 4B improvised `process.run "dial …"` when
+     * calls were off). Those stay available to clients that call the proxy directly.
+     */
+    val hidden = setOf(
+        "filesystem.read", "screenshot.take", "process.list", "services.list", "window.list", "launch.list",
+        "process.run", "process.kill", "filesystem.delete", "filesystem.write", "android-install.apk",
+        "packages.install", "packages.remove", "packages.upgrade", "services.control",
+    )
 
     fun describe(action: String) = action + "(" + (args[action] ?: "") + ")"
 }

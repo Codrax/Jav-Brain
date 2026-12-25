@@ -67,11 +67,14 @@ private val FAKE_DEVICES = listOf(
         "clipboard.set", "media.key", "media.volume", "torch.set", "android-contacts.search", "android-call.dial", "android-message.send")),
 )
 
-/** For --bench / --fake-devices: knows devices, does nothing. */
+private val READ_ONLY = setOf("media.info", "info.get")
+
+/** For --bench / --fake-devices: knows devices, only reads (media.info, info.get), does nothing else. */
 private class DryGateway(private val real: DeviceGateway?) : DeviceGateway {
     override suspend fun devices() = real?.devices() ?: FAKE_DEVICES
     override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long) =
-        ActionOutcome("", action, true, buildJsonObject { put("dryRun", JsonPrimitive(true)) })
+        if (real != null && action in READ_ONLY) real.control(uuid, action, args, timeoutMs)   // reading is harmless
+        else ActionOutcome("", action, true, buildJsonObject { put("dryRun", JsonPrimitive(true)) })
 }
 
 fun main(args: Array<String>) {
@@ -82,6 +85,9 @@ fun main(args: Array<String>) {
     var config = if (configFile.isFile) BrainJson.decodeFromString(BrainConfig.serializer(), configFile.readText()) else BrainConfig()
     if (config.deviceId.isBlank()) config = config.copy(deviceId = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("desktop"))
     opts["port"]?.toIntOrNull()?.let { config = config.copy(listenPort = it) }
+    // On a PC the 4B is affordable (3–4 s a turn on the CPU) and much smarter: use it when it's there and nothing chose a model.
+    val pc4b = "llm/Qwen3.5-4B-Q4_K_M.gguf"
+    if (!configFile.isFile && opts["model"] == null && File(opts["models"] ?: "models", pc4b).isFile) config = config.copy(model = config.model.copy(path = pc4b))
     opts["model"]?.let { config = config.copy(model = config.model.copy(kind = "local", path = it)) }
     opts["openai"]?.let { config = config.copy(model = config.model.copy(kind = "openai", url = it, name = opts["name"] ?: config.model.name, apiKey = opts["key"] ?: config.model.apiKey)) }
     opts["cap"]?.let { config = config.copy(capUrl = it) }

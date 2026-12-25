@@ -169,8 +169,8 @@ private fun TurnCard(t: Turn) {
             }
             val d = t.decision
             if (d != null && d.addressed) {
-                if (d.say.isNotBlank()) Text("🗣 ${d.say}", color = Ok, fontSize = 14.sp)
-                for (a in d.actions) Text("⚙ ${a.device}: ${a.action} ${a.args}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Color.LightGray)
+                if (d.say.isNotBlank()) Text("Jav: ${d.say}", color = Ok, fontSize = 14.sp)
+                for (a in d.actions) Text("→ ${a.device}: ${a.action} ${a.args}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Color.LightGray)
             }
             for (o in t.outcomes) Text("${if (o.ok) "✓" else "✗"} ${o.device} ${o.action}" + (o.error?.let { ": $it" } ?: ""), fontSize = 11.sp,
                 color = if (o.ok) Color.Gray else Bad, fontFamily = FontFamily.Monospace)

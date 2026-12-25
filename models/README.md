@@ -17,3 +17,7 @@ Measured (bench/utterances.txt, one conversation, prompt cached):
 
 Both models got all 10 bench intents right (addressed or not, device, action). 3–6 threads made no
 difference on the S23. The system prompt (~1000 tokens) is read once at start (7–10 s on the phone).
+
+Conversation bench (`bench/conversation.txt`: the owner's real session, follow-ups without the name, recall,
+general knowledge, real device reads): 2B refuses device actions and loses context; 4B gets 9 of 11 right
+(misses: letter counting, opened firefox.com instead of the app). Use the 4B wherever it's fast enough.
