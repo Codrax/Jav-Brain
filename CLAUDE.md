@@ -50,6 +50,13 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   (not addressed) turns stay in the history, and the history is trimmed by half at once: all so the next
   prompt starts with the cached text. Facts live in the system prompt. Snapshots (not KV trimming) because
   Qwen3.5 is hybrid/recurrent.
+- **Conversation compression** (ConversationMemory): before every model call the conversation is fitted to
+  contextSize − maxTokens − system − new message. Older exchanges become one line each in a summary message
+  ("Owner: … → Jav: … (did: …)", overheard ones shorter), half the exchanges at a time (cache-friendly), the
+  oldest summary lines go last. Whole exchanges only (a transcript and its steps/results). Safety net: "prompt
+  too long" from the model → everything into the summary and one retry. Defaults 8192 context / 400 tokens a
+  step; configs with the old 4096 / 256 are upgraded on load (`BrainConfig.upgraded`). 28 turns in a 3072
+  context: no errors.
 - Small-model lessons: examples are copied closely (word for word, even), so only show examples for devices
   that exist and no "I can't…" examples (the 2B then refused what it could do); results go back as words with
   units ("memory free: 7.0 GB"), not raw JSON bytes; "Java" must be listed as NOT the name; arguments with

@@ -71,7 +71,8 @@ class Supervisor(
     @Volatile var knowledgeInfo: String = knowledge.description
         private set
 
-    private val history = ArrayList<Msg>()
+    /** What the model sees of the conversation: recent exchanges verbatim, older ones compressed (ConversationMemory). */
+    private val memory = ConversationMemory { config.historyTurns }
     private var lastActivity = 0L
     private var nextTurnId = 1L
     private var nextOutputId = 1L
@@ -122,8 +123,8 @@ class Supervisor(
     private fun onSession(e: BrainEvent) {
         when (e.event) {
             "wake" -> {
-                if (clock() - lastActivity > config.conversationGapMs && history.isNotEmpty()) {
-                    history.clear(); log(LogLevel.DEBUG, "new conversation")
+                if (clock() - lastActivity > config.conversationGapMs && !memory.isEmpty()) {
+                    memory.clear(); log(LogLevel.DEBUG, "new conversation")
                 }
                 sessionId = e.sessionId
                 e.timestamp.takeIf { it > 0 }?.let { t -> synchronized(wakes) { wakes.addLast(t); while (wakes.size > 10) wakes.removeFirst() } }
@@ -309,22 +310,33 @@ class Supervisor(
         val k = knowledge.current()
         knowledgeInfo = knowledge.description
         val devices = _devices.value
-        val messages = ArrayList<Msg>(history)
         val sent = text?.let {
             val ctx = PromptBuilder.context(nowText(), lastSpokeAt.takeIf { t -> t > 0 }?.let { t -> clock() - t }, deviceContext(maxAgeMs = 5_000), wakeWord, talkingOn(heardOn))
             Msg("user", "$ctx\nTranscript: \"$it\"")
         }
-        if (sent != null) messages += sent
-        messages += extra
-        val prompt = Prompt(PromptBuilder.system(config, k, devices), messages)
+        val newMsgs = listOfNotNull(sent) + extra
+        val system = PromptBuilder.system(config, k, devices)
+        // Fit the conversation into the context window: system + conversation + new message + the reply.
+        val budget = config.model.contextSize - config.model.maxTokens - ConversationMemory.estimate(system) - ConversationMemory.estimate(newMsgs) - 200
+        val before = memory.summaryLines
+        if (!memory.fit(budget)) log(LogLevel.WARN, "the current exchange alone is near the context limit")
+        if (memory.summaryLines != before) log(LogLevel.INFO, "compressed the conversation: ${memory.summaryLines} earlier exchanges summarized")
         val grammar = PromptBuilder.grammar(devices)
         var said = false
-        val r = llm.complete(prompt, grammar, config.model.maxTokens, config.model.temperature) { partial ->
+        val onText: (String) -> Boolean = { partial ->
             if (earlySay != null && !said) DecisionParser.earlySay(partial)?.let {
                 said = true
                 if (it.isNotBlank()) earlySay(it, if (DecisionParser.earlyThen(partial) == "continue") "update" else "answer")
             }
             !(text != null && DecisionParser.earlyNotAddressed(partial))
+        }
+        var r = llm.complete(Prompt(system, memory.messages() + newMsgs), grammar, config.model.maxTokens, config.model.temperature, onText)
+        if (r.error?.contains("too long") == true) {
+            // Safety net: the estimate was off. Everything before this request becomes the summary; try once more.
+            memory.compactAll()
+            log(LogLevel.WARN, "prompt too long: compressed the whole conversation and retried")
+            val trimmed = newMsgs.map { if (it.content.length > 2_000) it.copy(content = it.content.take(2_000) + " …") else it }
+            r = llm.complete(Prompt(system, memory.messages() + trimmed), grammar, config.model.maxTokens, config.model.temperature, onText)
         }
         if (r.error != null) { log(LogLevel.ERROR, "model: ${r.error}"); return Attempt(null, r.text, r, r.error, sent) }
         if (r.stopped) return Attempt(Decision(addressed = false), r.text, r, null, sent)
@@ -430,12 +442,7 @@ class Supervisor(
         return "$state $what" + (str(p, "app")?.let { " in $it" } ?: "")
     }
 
-    private fun addHistory(vararg m: Msg) {
-        history.addAll(m)
-        // Drop the older half at once: the conversation stays cached (natively) between trims.
-        val max = config.historyTurns * 2
-        if (history.size > max) repeat(history.size - max / 2) { history.removeAt(0) }
-    }
+    private fun addHistory(vararg m: Msg) = memory.add(*m)
 
     /**
      * Small models sometimes say "Calling 0712…" with no action at all. Catch claims of doing something that

@@ -279,3 +279,41 @@ class StepLoopTest {
         assertTrue(out.said.last().startsWith("Sorry"))
     }
 }
+
+class ConversationMemoryTest {
+    private fun exchange(i: Int, results: Boolean = false) = buildList {
+        add(Msg("user", "Now: Friday.\nDevices now: codrut-desktop (computer): nothing playing; samsung SM-S911B (phone): online.\nTranscript: \"Jav, open app number $i\""))
+        add(Msg("assistant", """{"addressed":true,"intent":"open app $i","possible":true,"then":"${if (results) "continue" else "listen"}","say":"Opening app $i.","actions":[{"device":"Phone","action":"launch.app","args":{"name":"App$i"}}]}"""))
+        if (results) {
+            add(Msg("user", "Results: Phone launch.app: FAILED: no app called \"App$i\" on this phone (similar: " + "x".repeat(600) + ")\nSomething failed."))
+            add(Msg("assistant", """{"addressed":true,"intent":"open app $i","possible":true,"then":"listen","say":"There's no app called App$i.","actions":[]}"""))
+        }
+    }
+
+    @Test fun fitsTheBudgetBySummarizingOldExchanges() {
+        val m = ConversationMemory { 8 }
+        for (i in 1..8) m.add(*exchange(i, results = i % 2 == 0).toTypedArray())
+        val before = m.estimate()
+        assertTrue(m.fit(before / 3))
+        assertTrue(m.estimate() <= before / 3)
+        val first = m.messages().first().content
+        assertTrue(first.startsWith("Earlier in this conversation"), first)
+        assertTrue(first.contains("""Owner: "Jav, open app number 1" → Jav: "Opening app 1." (did: Phone launch.app App1)"""), first)
+        assertTrue(first.contains("1 failed"), first)
+        // The newest exchange is still word for word, starting at its transcript.
+        assertTrue(m.messages().any { it.content.contains("open app number 8") && it.role == "user" && it.content.startsWith("Now:") })
+    }
+
+    @Test fun keepsWholeExchanges() {
+        val m = ConversationMemory { 3 }
+        for (i in 1..5) m.add(*exchange(i, results = true).toTypedArray())
+        val msgs = m.messages()
+        // After the summary, the verbatim part starts with a transcript, never with a Results message.
+        assertTrue(ConversationMemory.isTranscript(msgs[1].content), msgs[1].content)
+    }
+
+    @Test fun overheardIsShort() {
+        val line = ConversationMemory.summarize(listOf(Msg("user", "Now: x.\nTranscript: \"pass the salt\""), Msg("assistant", """{"addressed":false}""")))
+        assertEquals("Overheard (not for you): \"pass the salt\"", line)
+    }
+}

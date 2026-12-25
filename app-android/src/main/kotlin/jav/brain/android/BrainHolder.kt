@@ -19,6 +19,7 @@ import jav.brain.OutputSink
 import jav.brain.ProxyKnowledge
 import jav.brain.StaticKnowledge
 import jav.brain.Supervisor
+import jav.brain.upgraded
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -121,7 +122,7 @@ object BrainHolder {
 
     fun loadConfig(context: Context): BrainConfig {
         val json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CONFIG, null)
-        val cfg = json?.let { runCatching { BrainJson.decodeFromString(BrainConfig.serializer(), it) }.getOrNull() } ?: BrainConfig()
+        val cfg = (json?.let { runCatching { BrainJson.decodeFromString(BrainConfig.serializer(), it) }.getOrNull() } ?: BrainConfig()).upgraded()
         return if (cfg.deviceId.isBlank()) cfg.copy(deviceId = "${Build.MANUFACTURER} ${Build.MODEL}") else cfg
     }
 

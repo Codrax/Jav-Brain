@@ -24,6 +24,7 @@ import jav.brain.OutputSink
 import jav.brain.ProxyKnowledge
 import jav.brain.StaticKnowledge
 import jav.brain.Supervisor
+import jav.brain.upgraded
 import jav.brain.debugui.BrainDebugScreen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +82,7 @@ fun main(args: Array<String>) {
     if ("help" in opts) { println(USAGE.trimIndent()); return }
 
     val configFile = File(opts["config"] ?: "brain-config.json")
-    var config = if (configFile.isFile) BrainJson.decodeFromString(BrainConfig.serializer(), configFile.readText()) else BrainConfig()
+    var config = (if (configFile.isFile) BrainJson.decodeFromString(BrainConfig.serializer(), configFile.readText()) else BrainConfig()).upgraded()
     if (config.deviceId.isBlank()) config = config.copy(deviceId = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("desktop"))
     opts["port"]?.toIntOrNull()?.let { config = config.copy(listenPort = it) }
     // On a PC the 4B is affordable (3–4 s a turn on the CPU) and much smarter: use it when it's there and nothing chose a model.

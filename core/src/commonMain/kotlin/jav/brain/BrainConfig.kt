@@ -9,7 +9,7 @@ data class ModelConfig(
     /** local: GGUF file, relative to the model folder or absolute. */
     val path: String = "llm/Qwen3.5-2B-Q4_K_M.gguf",
     /** local: context window in tokens (prompt + history + reply). */
-    val contextSize: Int = 4096,
+    val contextSize: Int = 8192,
     /** local: CPU threads, 0 = pick for this device. */
     val threads: Int = 0,
     /** local: layers on the GPU when the build has one (desktop Vulkan build). -1 = all, 0 = CPU only. */
@@ -21,7 +21,7 @@ data class ModelConfig(
     /** openai: API key (Bearer), if the server wants one. */
     val apiKey: String = "",
     /** Longest reply in tokens. */
-    val maxTokens: Int = 256,
+    val maxTokens: Int = 400,
     val temperature: Float = 0f,
 )
 
@@ -68,3 +68,12 @@ data class BrainConfig(
     /** Start deciding on the live text as soon as the user stops talking (the final transcript confirms it or restarts). */
     val speculative: Boolean = true,
 )
+
+/**
+ * Configs saved before reasoning and steps existed carry the old defaults (4096 context, 256 tokens a reply), which
+ * overflow now. Only those exact old defaults are raised; anything the owner chose stays.
+ */
+fun BrainConfig.upgraded(): BrainConfig = copy(model = model.copy(
+    contextSize = if (model.contextSize == 4096) 8192 else model.contextSize,
+    maxTokens = if (model.maxTokens == 256) 400 else model.maxTokens,
+))
