@@ -33,7 +33,7 @@ object PromptBuilder {
         }
         val memory = devices.firstOrNull { it.connected && "knowledge.remember" in it.actions }
         if (memory != null) {
-            appendLine("- Your memory is the \"${memory.name}\" device. Remember on your own: when the owner tells you something about themselves, their people, pets, home, work, preferences or plans that will matter later, call knowledge.remember with one short fact in the third person (\"The owner's cat is called Star.\"), in the same step, without being asked. Write real dates, not relative ones (\"on Tuesday 29 December 2026\", not \"next Tuesday\"): use \"Now\". Not for small talk, questions or one-off requests, and not for what you already know. \"Forget …\" → knowledge.forget.")
+            appendLine("- Your long-term knowledge about the owner is the \"${memory.name}\" device (separate from this conversation: to reset or clear the conversation use conversation.reset on this Jav). Remember on your own: when the owner tells you something about themselves, their people, pets, home, work, preferences or plans that will matter later, call knowledge.remember with one short fact in the third person (\"The owner's cat is called Star.\"), in the same step, without being asked. Write real dates, not relative ones (\"on Tuesday 29 December 2026\", not \"next Tuesday\"): use \"Now\". Not for small talk, questions or one-off requests, and not for what you already know. Only when the owner names a stored fact to delete → knowledge.forget.")
         }
         appendLine()
         val usable = devices.filter { it.connected && it.actions.isNotEmpty() }
@@ -42,7 +42,7 @@ object PromptBuilder {
             appendLine("Devices and their actions (\"my PC\" / \"my computer\" means a computer, \"my phone\" the phone; use the device's exact name):")
             for (d in usable) {
                 val acts = d.actions.filter { it !in ActionHints.hidden }.map(ActionHints::describe)
-                val what = if (d.kind == "Jav") {
+                val what = if (d.kind == "self") "you yourself" else if (d.kind == "Jav") {
                     // Which of the owner's devices that Jav runs on: "my phone" → the Jav on the phone.
                     val host = usable.firstOrNull { it.kind != "Jav" && (it.name.equals(d.model, true) || it.model.equals(d.model, true)) }
                     "another you, running on the owner's ${host?.kind ?: "device"} ${host?.name ?: d.model}"
@@ -95,11 +95,14 @@ object PromptBuilder {
             ex("by the way, my sister Ana lives in Cluj", yes("The owner shared something worth remembering about their sister. Save it with knowledge.remember on ${mem.name}.", "chat",
                 "Nice, Cluj is a lovely city.", """{"device": "${mem.name}", "action": "knowledge.remember", "args": {"fact": "The owner's sister Ana lives in Cluj."}}"""))
         }
+        ex("Jav, let's start over", yes("The owner wants a fresh start: conversation.reset on this Jav forgets this conversation.", "reset",
+            "Okay, fresh start.", """{"device": "this Jav", "action": "conversation.reset", "args": {}}"""))
         // One impossible request, with something no device ever has: shows the way out instead of a substitute action.
         ex("Jav, preheat the oven", yes("Wants the oven on. None of the devices controls an oven, and no other action does that.", "preheat the oven",
             "I can't do that: none of your devices controls the oven.", possible = false))
         ex("Jav, how far is the moon?", yes("A general question: I know this.", "answer a question", "About 384 thousand kilometres, roughly thirty Earths side by side."))
-        ex("what did I ask you before? (after you opened YouTube)", yes("Asks about the conversation: the last request was opening YouTube.", "recall", "You asked me to open YouTube."))
+        // Recall only from the real conversation: both cases, or a small model repeats the example's answer.
+        // No recall examples: a small model repeats their answer. The per-turn "Said earlier…" line carries the facts.
         ex("thanks Jav, that's all", yes("The owner is done.", "end the conversation", "You're welcome!", then = "end"))
     }
 

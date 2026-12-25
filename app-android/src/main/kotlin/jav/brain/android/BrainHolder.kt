@@ -62,10 +62,22 @@ object BrainHolder {
             val llm = when (config.model.kind) {
                 "openai" -> OpenAiLlm(config.model, System::currentTimeMillis)
                 else -> {
-                    val f = File(config.model.path).let { if (it.isAbsolute) it else File(modelDir(app), config.model.path) }
-                    _status.value = "Loading ${f.name}…"
+                    // The NPU runs Q4_0: prefer that file while the config still names the generic default.
+                    val q40 = File(modelDir(app), "llm/Qwen3.5-2B-Q4_0.gguf")
+                    val path = if (config.model.path == jav.brain.ModelConfig().path && q40.isFile) q40.path else config.model.path
+                    val f = File(path).let { if (it.isAbsolute) it else File(modelDir(app), path) }
+                    val npu = config.model.processor != "cpu"
+                    if (npu) {
+                        // The NPU loader finds the DSP half (libggml-htp-v73.so) through ADSP_LIBRARY_PATH: the app's
+                        // extracted native libraries, then the vendor's usual places. Must be set before llama.cpp loads.
+                        val dirs = listOf(app.applicationInfo.nativeLibraryDir, "/vendor/dsp/cdsp", "/vendor/lib/rfsa/adsp", "/system/lib/rfsa/adsp", "/dsp")
+                        android.system.Os.setenv("ADSP_LIBRARY_PATH", dirs.joinToString(";"), true)
+                        android.system.Os.setenv("GGML_HEXAGON_DEVICES", "HTP0", true)
+                    }
+                    _status.value = "Loading ${f.name}${if (npu) " on the NPU" else ""}…"
                     // 4 threads: the big cores of a phone SoC (little cores slow llama.cpp down).
-                    LocalLlm.open(f.absolutePath, config.model.contextSize, if (config.model.threads > 0) config.model.threads else 4, { startup += it }, 0)
+                    LocalLlm.open(f.absolutePath, config.model.contextSize, if (config.model.threads > 0) config.model.threads else 4, { startup += it },
+                        if (npu) -1 else 0)
                 }
             }
             lateinit var b: Supervisor

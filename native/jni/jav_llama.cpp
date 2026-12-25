@@ -108,8 +108,9 @@ JNIEXPORT jlong JNICALL Java_jav_brain_LlamaNative_init(JNIEnv * env, jobject, j
     if (!model) return 0;
     auto cp = llama_context_default_params();
     cp.n_ctx = (uint32_t) nCtx;
-    cp.n_batch = 512;
-    cp.n_ubatch = 512;
+    // NPU (Hexagon) wants big batches for the prompt; harmless on the GPU. CPU: 512.
+    cp.n_batch = gpuLayers != 0 ? 1024 : 512;
+    cp.n_ubatch = gpuLayers != 0 ? 1024 : 512;
     cp.n_seq_max = 1;
     cp.n_threads = nThreads;
     cp.n_threads_batch = nThreads;

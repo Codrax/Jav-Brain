@@ -70,6 +70,12 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   else "Sorry, that didn't work: <error>". `launch.app` args are grammar-constrained to `{name}`.
 - The grammar always allows `actions: []`, so a missing capability can be said; the 4B still reached for the
   nearest action (opened an app when told to close it). Guard: close/quit/kill words + an open action → dropped.
+- **Reset**: the brain lists itself as a device "this Jav" with `conversation.reset` (any phrasing: reset, start
+  over, forget/clear this chat); the conversation is cleared after that turn, long-term knowledge stays.
+  `knowledge.forget` is guarded: only with "forget/remove/delete" + a word of that fact; a blocked one that mentions
+  the chat/conversation becomes a reset ("clear your memory of this chat" deleted a real fact once).
+- Recall: each turn carries "Said earlier in this conversation: …" (or "just started"); no recall examples (the 2B
+  repeated their answers). The 2B still sometimes ignores follow-ups without the name right after a reset.
 - Claims without actions ("Calling…", "Checking…", "I'll try again") are replaced in code (Supervisor.guard).
 - The model never sees shell, file write/delete, package or service changes (ActionHints.hidden): a 4B
   improvised `process.run "dial …"`. Clients calling the proxy directly still can.
@@ -99,7 +105,14 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - Desktop GPU: `buildNative` builds llama.cpp with Vulkan when `/usr/include/vulkan/vulkan.h` and `glslc` exist
   (`-Pjav.cpu=true` forces CPU). `ModelConfig.gpuLayers` -1 = all layers on the GPU. On the owner's RX 6650 XT
   the 4B answers in ~1–2 s a turn (CPU: 3–4 s) and the system prompt is read in ~1 s (CPU: ~10 s).
-  Android stays CPU (gpuLayers 0, no Vulkan build).
+  Android: see the NPU below.
+- **Phone NPU** (S23 = Snapdragon 8 Gen 2, Hexagon v73): llama.cpp's Hexagon backend. Needs the Hexagon SDK 6.7.0.0
+  (public GitHub release, unpacked to ~/.local/share/hexagon/6.7.0.0 or HEXAGON_SDK_ROOT), NDK 29 and the system
+  CMake (≥ 3.22.2; the SDK's 3.22.1 is too old). Without the SDK the APK builds CPU-only. The DSP half
+  (libggml-htp-v73.so) ships in the APK, extracted (useLegacyPackaging) and found through ADSP_LIBRARY_PATH; the
+  manifest declares `uses-native-library libcdsprpc.so`. The NPU runs **Q4_0** (Qwen3.5-2B-Q4_0.gguf, pushModel).
+  S23, 2B: CPU 112 / 17 tok/s (prompt / gen) → NPU 1810 / 35; in the app a turn takes ~2.4 s (CPU ~5 s), the system
+  prompt ~1.9 s (CPU 7–10 s). `ModelConfig.processor`: auto | npu | gpu | cpu, a dropdown in Settings.
 - **No system voice** (owner's call: speech-dispatcher / Android TTS were removed). The brain only emits
   directives (`outputUrl`, `/outputs`); speaking is the output module's job, built later.
 - Ports: brain 7740 (HTTP API + `/vpu` WebSocket: the VPU connects, sends its events, gets extend / end back).

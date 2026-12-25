@@ -14,6 +14,8 @@ data class ModelConfig(
     val threads: Int = 0,
     /** local: layers on the GPU when the build has one (desktop Vulkan build). -1 = all, 0 = CPU only. */
     val gpuLayers: Int = -1,
+    /** local: where the model runs: auto (the NPU on a Snapdragon phone, the GPU on a PC) | npu | gpu | cpu. */
+    val processor: String = "auto",
     /** openai: base URL up to /v1, e.g. http://127.0.0.1:11434/v1 (Ollama) or https://api.openai.com/v1. */
     val url: String = "",
     /** openai: model name on that server. */

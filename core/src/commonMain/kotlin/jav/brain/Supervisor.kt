@@ -25,6 +25,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 
 enum class LogLevel { DEBUG, INFO, WARN, ERROR }
 data class LogEntry(val time: Long, val level: LogLevel, val message: String)
@@ -82,6 +83,11 @@ class Supervisor(
 
     /** What the model sees of the conversation: recent exchanges verbatim, older ones compressed (ConversationMemory). */
     private val memory = ConversationMemory { config.historyTurns }
+    /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
+    private val self = DeviceInfo(SELF, "this Jav", "self", true, listOf("conversation"), listOf("conversation.reset"))
+    @Volatile private var resetAfterTurn = false
+    /** The proxy's devices plus this brain's own actions. */
+    private fun allDevices() = listOf(self) + _devices.value
     private var lastActivity = 0L
     private var nextTurnId = 1L
     private var nextOutputId = 1L
@@ -137,7 +143,7 @@ class Supervisor(
             refreshDevices(force = true)
             // Read the system prompt now, so the first utterance doesn't wait for it.
             val t0 = clock()
-            runCatching { llm.warm(PromptBuilder.system(config, withDigest(knowledge.current()), _devices.value)) }
+            runCatching { llm.warm(PromptBuilder.system(config, withDigest(knowledge.current()), allDevices())) }
             log(LogLevel.DEBUG, "system prompt ready in ${clock() - t0} ms")
         }
         log(LogLevel.INFO, "Brain ready · ${llm.name}")
@@ -356,6 +362,11 @@ class Supervisor(
         }
         // A failure must never end silently.
         if (anyFailed && steps.last().say.isBlank()) say(u.sessionId, "Sorry, that didn't work: ${outcomes.last { !it.ok }.error ?: "the device refused"}.")
+        if (resetAfterTurn) {
+            resetAfterTurn = false
+            memory.clear()   // the conversation only: "you last spoke" stays, so a follow-up still counts as addressed
+            log(LogLevel.INFO, "conversation reset: starting fresh")
+        }
         update(turnId) {
             it.copy(status = "done", decision = d, outcomes = outcomes, rounds = steps.size, steps = steps.toList(), raw = raw, totalMs = clock() - t0)
                 .let { t -> applyStats(t, totals) }
@@ -383,10 +394,14 @@ class Supervisor(
         refreshDevices(force = false)
         val k = knowledge.current()
         knowledgeInfo = knowledge.description
-        val devices = _devices.value
+        val devices = allDevices()
         val sent = text?.let {
             val ctx = PromptBuilder.context(nowText(), lastSpokeAt.takeIf { t -> t > 0 }?.let { t -> clock() - t }, deviceContext(maxAgeMs = 5_000), wakeWord, talkingOn(heardOn))
-            Msg("user", "$ctx\nTranscript: \"$it\"")
+            // Nothing before this: say so, or a small model "remembers" its examples ("You asked me to open YouTube").
+            val said = memory.ownerSaid()
+            val fresh = if (said.isEmpty()) " This conversation just started: nothing was said before this."
+                else " Said earlier in this conversation (oldest first): " + said.joinToString("; ") { s -> "\"$s\"" } + "."
+            Msg("user", "$ctx$fresh\nTranscript: \"$it\"")
         }
         val newMsgs = listOfNotNull(sent) + extra
         val system = PromptBuilder.system(config, withDigest(k), devices)
@@ -428,6 +443,11 @@ class Supervisor(
             val fact = (a0.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
             if (fact == null) a0 else a0.copy(args = JsonObject(a0.args + ("fact" to kotlinx.serialization.json.JsonPrimitive(absoluteDates(fact)))))
         } else a0
+        if (a.device.equals(self.name, true) || a.device == SELF) {
+            if (a.action != "conversation.reset") return ActionOutcome(self.name, a.action, false, error = "unknown action")
+            resetAfterTurn = true   // cleared once this turn is over, the reset exchange included
+            return ActionOutcome(self.name, a.action, true, buildJsonObject { put("reset", kotlinx.serialization.json.JsonPrimitive(true)) })
+        }
         val g = gateway() ?: return ActionOutcome(a.device, a.action, false, error = "no proxy configured")
         val dev = _devices.value.firstOrNull { it.name.equals(a.device, true) } ?: _devices.value.firstOrNull { it.uuid == a.device }
             ?: return ActionOutcome(a.device, a.action, false, error = "unknown device").also { log(LogLevel.WARN, "unknown device ${a.device}") }
@@ -495,7 +515,7 @@ class Supervisor(
         if (clock() - ctxAt < maxAgeMs) return ctxText
         val g = gateway() ?: return null
         refreshDevices(force = false)
-        val online = _devices.value.filter { it.connected && it.kind != "memory" && it.kind != "Jav" }
+        val online = _devices.value.filter { it.connected && it.kind != "memory" && it.kind != "Jav" && it.kind != "self" }
         val text = if (online.isEmpty()) "none reachable." else coroutineScope {
             online.map { d ->
                 async {
@@ -529,6 +549,24 @@ class Supervisor(
      */
     private fun guard(d0: Decision, afterResults: Boolean = false, heard: String? = null): Decision {
         var d = d0
+        // Deleting long-term knowledge needs the owner's explicit words: "forget/remove/delete" and something from
+        // that fact. "Clear your memory of this chat" made a 2B delete "The owner's cat is called Star."
+        if (heard != null && d.actions.any { it.action == "knowledge.forget" }) {
+            val words = heard.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }.toSet()
+            val asked = FORGET.containsMatchIn(heard)
+            val kept = d.actions.filter { a ->
+                if (a.action != "knowledge.forget") return@filter true
+                val fact = (a.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty().lowercase()
+                val overlap = fact.split(Regex("[^\\p{L}\\p{N}]+")).any { it.length >= 3 && it !in STOP && it in words }
+                (asked && overlap).also { ok -> if (!ok) log(LogLevel.WARN, "blocked knowledge.forget(\"$fact\"): not explicitly asked") }
+            }
+            if (kept.size != d.actions.size) {
+                // "Clear your memory of this chat" meant the conversation: reset it instead. Otherwise say nothing was deleted.
+                d = if (CONVERSATION.containsMatchIn(heard))
+                    d.copy(actions = kept + PlannedAction(self.name, "conversation.reset", JsonObject(emptyMap())), say = "Okay, fresh start.")
+                else d.copy(actions = kept, say = "I didn't delete anything. Tell me which fact to forget.")
+            }
+        }
         // Not possible = no actions, whatever the model wrote (online models have no grammar), and a plain reason.
         if (d.addressed && !d.possible) {
             if (d.actions.isNotEmpty()) log(LogLevel.WARN, "model said impossible but planned actions: dropped")
@@ -553,6 +591,10 @@ class Supervisor(
         }
         return out
     }
+
+    private val FORGET = Regex("""\b(forget|remove|delete|erase)\b""", RegexOption.IGNORE_CASE)
+    private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
+    private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
     private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
     private val CLOSE_WORDS = Regex("""\b(close|quit|exit|kill|shut|stop)\b""", RegexOption.IGNORE_CASE)
     private val CLOSING = Regex("""\b(that'?s (all|it)|thanks?\b.*\b(all|it)|thank you\b.*\b(all|it)|bye|goodbye|good night|never ?mind|forget it|stop listening|go to sleep|we'?re done|i'?m done|nothing else|that will be all)\b""", RegexOption.IGNORE_CASE)
@@ -591,3 +633,6 @@ class Supervisor(
         knowledge = knowledgeInfo, sessionId = sessionId, now = clock(),
     )
 }
+
+/** The device name a brain uses for its own actions (conversation.reset). */
+private const val SELF = "self"

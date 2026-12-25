@@ -102,7 +102,8 @@ fun main(args: Array<String>) {
         "openai" -> OpenAiLlm(config.model, System::currentTimeMillis)
         else -> {
             val f = File(config.model.path).let { if (it.isAbsolute) it else File(modelDir, config.model.path) }
-            LocalLlm.open(f.absolutePath, config.model.contextSize, config.model.threads, { startup += it }, config.model.gpuLayers)
+            LocalLlm.open(f.absolutePath, config.model.contextSize, config.model.threads, { startup += it },
+                if (config.model.processor == "cpu") 0 else config.model.gpuLayers)
         }
     }
 
@@ -198,7 +199,7 @@ fun main(args: Array<String>) {
     if ("debug-ui" in opts) {
         application {
             Window(onCloseRequest = ::exitApplication, title = "Jav · brain · debug", state = rememberWindowState(width = 820.dp, height = 1000.dp)) {
-                BrainDebugScreen(brain, onConfigChange = { c ->
+                BrainDebugScreen(brain, processors = listOf("auto", "gpu", "cpu"), onConfigChange = { c ->
                     configFile.writeText(BrainJson.encodeToString(BrainConfig.serializer(), c))
                     val old = brain.config
                     // The proxy and the prompt settings apply now; the model and ports need a restart.

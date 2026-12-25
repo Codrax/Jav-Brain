@@ -22,6 +22,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -64,6 +67,8 @@ fun BrainDebugScreen(
     modifier: Modifier = Modifier,
     /** Apply: the host saves the config and restarts the brain. Null = read-only. */
     onConfigChange: ((BrainConfig) -> Unit)? = null,
+    /** What the "Processor" dropdown offers on this device (phone: auto / npu / cpu, PC: auto / gpu / cpu). */
+    processors: List<String> = listOf("auto", "gpu", "cpu"),
     hostSettings: @Composable () -> Unit = {},
 ) {
     val state by brain.state.collectAsState()
@@ -100,7 +105,7 @@ fun BrainDebugScreen(
                     items(turns.take(40), key = { it.id }) { TurnCard(it) }
                 },
                 settings = {
-                    if (onConfigChange != null) item { ConfigCard(brain.config, onConfigChange) }
+                    if (onConfigChange != null) item { ConfigCard(brain.config, processors, onConfigChange) }
                     item {
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -198,7 +203,8 @@ private fun hms(t: Long): String {
 }
 
 @Composable
-private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
+private fun ConfigCard(c: BrainConfig, processors: List<String>, onApply: (BrainConfig) -> Unit) {
+    var processor by remember(c) { mutableStateOf(c.model.processor) }
     var owner by remember(c) { mutableStateOf(c.ownerName) }
     var local by remember(c) { mutableStateOf(c.model.kind != "openai") }
     var path by remember(c) { mutableStateOf(c.model.path) }
@@ -218,7 +224,10 @@ private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
                 Switch(local, { local = it }); Spacer(Modifier.width(8.dp))
                 Text(if (local) "model on this device (llama.cpp)" else "OpenAI-compatible server (Ollama, online…)", fontSize = 13.sp)
             }
-            if (local) Field(path, { path = it }, "GGUF file (relative to the models folder)")
+            if (local) {
+                Field(path, { path = it }, "GGUF file (relative to the models folder)")
+                Dropdown("Processor", processor, processors, ::processorLabel) { processor = it }
+            }
             else {
                 Field(url, { url = it }, "server URL, e.g. http://192.168.1.10:11434/v1")
                 Field(name, { name = it }, "model name")
@@ -234,7 +243,7 @@ private fun ConfigCard(c: BrainConfig, onApply: (BrainConfig) -> Unit) {
             Button(onClick = {
                 onApply(c.copy(
                     ownerName = owner.trim(),
-                    model = c.model.copy(kind = if (local) "local" else "openai", path = path.trim(), url = url.trim(), name = name.trim(), apiKey = key.trim()),
+                    model = c.model.copy(kind = if (local) "local" else "openai", processor = processor, path = path.trim(), url = url.trim(), name = name.trim(), apiKey = key.trim()),
                     capUrl = cap.trim(), capPassword = capPw, capFingerprint = capPin.trim(),
                     outputUrl = out.trim(), speculative = spec,
                 ))
@@ -271,6 +280,24 @@ private fun ThinkingPanel(t: Turn) {
                 val o = st.outcomes.getOrNull(i)
                 Text("   → ${a.device}: ${a.action} ${a.args}" + when { o == null -> ""; o.ok -> "  ✓"; else -> "  ✗ ${o.error}" },
                     fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = if (o != null && !o.ok) Bad else Color.Gray)
+            }
+        }
+    }
+}
+
+private fun processorLabel(p: String) = when (p) {
+    "auto" -> "Auto (fastest available)"; "npu" -> "NPU"; "gpu" -> "GPU"; "cpu" -> "CPU"; else -> p
+}
+
+@Composable
+private fun Dropdown(label: String, value: String, options: List<String>, text: (String) -> String, pick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(90.dp), fontSize = 13.sp, color = Color.Gray)
+        Box {
+            OutlinedButton(onClick = { open = true }) { Text(text(value) + "  ▾") }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                for (o in options) DropdownMenuItem(text = { Text(text(o)) }, onClick = { pick(o); open = false })
             }
         }
     }

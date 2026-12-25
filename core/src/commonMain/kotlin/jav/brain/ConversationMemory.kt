@@ -34,6 +34,13 @@ class ConversationMemory(private val maxExchanges: () -> Int) {
 
     fun estimate(): Int = estimate(messages())
 
+    /** What the owner said in this conversation, oldest first: the summary's lines, then the recent transcripts. */
+    fun ownerSaid(max: Int = 4): List<String> {
+        val fromSummary = earlier.mapNotNull { Regex("""^Owner: "(.*?)"""").find(it)?.groupValues?.get(1) }
+        val recentSaid = recent.filter { it.role == "user" && isTranscript(it.content) }.mapNotNull { transcript.find(it.content)?.groupValues?.get(1) }
+        return (fromSummary + recentSaid).takeLast(max)
+    }
+
     /** Shrinks until the messages fit [budgetTokens]. Returns false if even the latest exchange alone doesn't fit. */
     fun fit(budgetTokens: Int): Boolean {
         while (estimate() > budgetTokens) {

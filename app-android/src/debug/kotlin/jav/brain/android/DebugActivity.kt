@@ -35,6 +35,7 @@ class DebugActivity : ComponentActivity() {
             if (b != null) {
                 BrainDebugScreen(
                     b,
+                    processors = listOf("auto", "npu", "cpu"),
                     modifier = Modifier.safeDrawingPadding(),
                     onConfigChange = { BrainHolder.saveConfig(this, it); BrainHolder.restart(this) },
                     hostSettings = {

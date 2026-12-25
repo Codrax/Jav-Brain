@@ -19,8 +19,9 @@ data class DeviceInfo(
     val kind get() = when (platform?.lowercase()) {
         "android", "ios" -> "phone"
         "linux", "windows", "macos", "mac" -> "computer"
-        "knowledge" -> "memory"
+        "knowledge" -> "long-term knowledge"
         "brain" -> "Jav"
+        "self" -> "self"
         else -> "device"
     }
 }
@@ -75,7 +76,8 @@ object ActionHints {
         "launch.close" to "name: the app to close",
         "knowledge.remember" to "fact: one short sentence about the owner, third person",
         "jav.tell" to "text: a message for that Jav; it tells the owner there or acts on it",
-        "knowledge.forget" to "fact: words from the fact to forget",
+        "conversation.reset" to "reset / start over / forget or clear this conversation, chat or context (long-term knowledge stays)",
+        "knowledge.forget" to "fact: a stored fact the owner explicitly asked to delete (never for 'clear the chat')",
         "window.close" to "match: the app or window to close",
         "android-install.uninstall" to "package",
     )

@@ -411,3 +411,24 @@ class UnansweredReadTest {
         assertTrue(llm.prompts.last().messages.last().content.contains("haven't told the owner the result yet"))
     }
 }
+
+class ForgetGuardTest {
+
+    @Test fun clearingTheChatNeverDeletesFacts() = runBlocking {
+        val calls = mutableListOf<String>()
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("k", "knowledge", "knowledge", true, listOf("knowledge"), listOf("knowledge.remember", "knowledge.forget")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome { calls += "$action $args"; return ActionOutcome("", action, true) }
+        }
+        val llm = FakeLlm { """{"addressed":true,"reasoning":"x","intent":"x","possible":true,"then":"listen","say":"Done.","actions":[{"device":"knowledge","action":"knowledge.forget","args":{"fact":"The owner's cat is called Star."}}]}""" }
+        val b = Supervisor(BrainConfig(), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, FakeOutput(), { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, clear your memory of this chat."))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(calls.isEmpty(), "blocked")
+        assertTrue(b.turns.value.first().outcomes.any { it.action == "conversation.reset" }, "meant the chat: reset instead")
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, forget that my cat is called Star."))
+        withTimeout(5_000) { while (b.turns.value.size < 2 || b.turns.value.first().status != "done") delay(10) }
+        assertEquals(1, calls.size, "explicit: allowed")
+    }
+}

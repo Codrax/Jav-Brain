@@ -15,6 +15,9 @@
         android:largeHeap="true"
         android:usesCleartextTraffic="true">
 
+        <!-- The Snapdragon NPU's driver (a public vendor library on Qualcomm phones). Optional: CPU without it. -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+
         <service
             android:name=".BrainService"
             android:exported="false"
