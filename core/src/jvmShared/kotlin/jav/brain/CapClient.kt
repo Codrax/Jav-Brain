@@ -43,7 +43,9 @@ class CapClient(
     }
     @Volatile private var token: String? = null
     @Volatile private var tokenExpires = 0L
-    val base = url.trimEnd('/')
+    /** The proxy's client API: /client/… (an older proxy without the prefix is detected at login). */
+    @Volatile var base = url.trimEnd('/') + "/client"
+        private set
 
     /** After a refused login, don't try again for a while: the proxy locks logins after 5 failures. */
     @Volatile private var loginRefusedUntil = 0L
@@ -53,9 +55,16 @@ class CapClient(
         token?.let { if (System.currentTimeMillis() < tokenExpires - 60_000) return it }
         if (password.isEmpty()) error("no proxy password set (Settings → proxy password)")
         if (System.currentTimeMillis() < loginRefusedUntil) error(loginRefusal)
-        val res = http.post("$base/auth/login") {
+        var res = http.post("$base/auth/login") {
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject { put("password", JsonPrimitive(password)) }.toString())
+        }
+        if (res.status == HttpStatusCode.NotFound && base.endsWith("/client")) {
+            base = base.removeSuffix("/client")   // an older proxy: the same API without the prefix
+            res = http.post("$base/auth/login") {
+                contentType(ContentType.Application.Json)
+                setBody(buildJsonObject { put("password", JsonPrimitive(password)) }.toString())
+            }
         }
         val body = BrainJson.parseToJsonElement(res.bodyAsText()).jsonObject
         if (res.status != HttpStatusCode.OK) {
