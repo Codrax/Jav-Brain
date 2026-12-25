@@ -8,8 +8,8 @@ data class ModelConfig(
     val kind: String = "local",
     /** local: GGUF file, relative to the model folder or absolute. */
     val path: String = "llm/Qwen3.5-2B-Q4_K_M.gguf",
-    /** local: context window in tokens (prompt + history + reply). */
-    val contextSize: Int = 8192,
+    /** local: context window in tokens (prompt + history + reply). 0 = auto: 16384 on a PC, 8192 on a phone. */
+    val contextSize: Int = 0,
     /** local: CPU threads, 0 = pick for this device. */
     val threads: Int = 0,
     /** local: layers on the GPU when the build has one (desktop Vulkan build). -1 = all, 0 = CPU only. */
@@ -74,6 +74,9 @@ data class BrainConfig(
  * overflow now. Only those exact old defaults are raised; anything the owner chose stays.
  */
 fun BrainConfig.upgraded(): BrainConfig = copy(model = model.copy(
-    contextSize = if (model.contextSize == 4096) 8192 else model.contextSize,
+    contextSize = if (model.contextSize == 4096) 0 else model.contextSize,
     maxTokens = if (model.maxTokens == 256) 400 else model.maxTokens,
 ))
+
+/** The context size this device uses when the config says 0 (auto). */
+fun BrainConfig.withContext(auto: Int): BrainConfig = if (model.contextSize > 0) this else copy(model = model.copy(contextSize = auto))

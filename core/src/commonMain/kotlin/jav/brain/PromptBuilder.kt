@@ -28,6 +28,10 @@ object PromptBuilder {
         appendLine("- You work in steps, like a person: think, do something, look at the result, think again. then: \"continue\" to run this step's actions and get their results (\"Results: …\") for another step; \"listen\" when you're done (the owner may follow up); \"end\" only when the owner closes the conversation (thanks, that's all, bye, never mind). At most ${cfg.maxSteps} steps.")
         appendLine("- In a \"continue\" step, say is a short progress update for the owner (\"Checking your contacts for Alex.\"), or empty. The last step's say is the answer.")
         appendLine("- If an action FAILED, try another way if there is one, else tell the owner plainly what didn't work.")
+        val memory = devices.firstOrNull { it.connected && "knowledge.remember" in it.actions }
+        if (memory != null) {
+            appendLine("- Your memory is the \"${memory.name}\" device. Remember on your own: when the owner tells you something about themselves, their people, pets, home, work, preferences or plans that will matter later, call knowledge.remember with one short fact in the third person (\"The owner's cat is called Star.\"), in the same step, without being asked. Write real dates, not relative ones (\"on Tuesday 29 December 2026\", not \"next Tuesday\"): use \"Now\". Not for small talk, questions or one-off requests, and not for what you already know. \"Forget …\" → knowledge.forget.")
+        }
         appendLine()
         val usable = devices.filter { it.connected && it.actions.isNotEmpty() }
         if (usable.isEmpty()) appendLine("No devices are connected: you can't do anything on a device right now; say so if asked.")
@@ -41,8 +45,8 @@ object PromptBuilder {
         }
         if (knowledge.facts.isNotEmpty()) {
             appendLine()
-            appendLine("Things you know:")
-            knowledge.facts.take(40).forEach { appendLine("- $it") }
+            appendLine("Things you know about the owner (your memory):")
+            knowledge.facts.forEach { appendLine("- $it") }
         }
         appendLine()
         appendLine("Examples:")
@@ -79,6 +83,10 @@ object PromptBuilder {
         usable.firstOrNull { "android-call.dial" in it.actions }?.let { ph ->
             ex("Jav, call Alex", yes("Wants to call Alex. android-call.dial on ${ph.name} looks the name up in the contacts.", "call Alex", "Calling Alex.",
                 """{"device": "${ph.name}", "action": "android-call.dial", "args": {"to": "Alex"}}"""))
+        }
+        devices.firstOrNull { it.connected && "knowledge.remember" in it.actions }?.let { mem ->
+            ex("by the way, my sister Ana lives in Cluj", yes("The owner shared something worth remembering about their sister. Save it with knowledge.remember on ${mem.name}.", "chat",
+                "Nice, Cluj is a lovely city.", """{"device": "${mem.name}", "action": "knowledge.remember", "args": {"fact": "The owner's sister Ana lives in Cluj."}}"""))
         }
         // One impossible request, with something no device ever has: shows the way out instead of a substitute action.
         ex("Jav, preheat the oven", yes("Wants the oven on. None of the devices controls an oven, and no other action does that.", "preheat the oven",

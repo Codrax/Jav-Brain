@@ -12,3 +12,4 @@ models/**/*.gguf
 # Local runtime config
 brain-config.json
 brain-knowledge.json
+brain-knowledge-digest.json

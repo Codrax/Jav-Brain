@@ -80,7 +80,13 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   (the name is often garbled: JV, Jeff, Javi), time, "you last spoke N s ago" (follow-ups without the name count), and "Devices now"
   (online + what's playing via media.info, fetched in parallel at wake, cached 5 s).
 - Proxy certificate: pin `capFingerprint`; empty = trust the first one seen this run (logged with the value to pin).
-- Knowledge: hash check on every prompt via the proxy (`GET /knowledge?hash=`), last copy persisted.
+- Knowledge: hash check on every prompt via the proxy (`GET /knowledge?hash=`), last copy persisted. The
+  knowledge server (Jav-Knowledge) shows up as a device of kind "memory": the model calls knowledge.remember on
+  its own when the owner shares something worth keeping (rule + example), knowledge.forget on "forget …";
+  get/list are hidden. Relative dates in saved facts are rewritten in code (RelativeDates: the 4B ignored the
+  rule). Facts beyond 1/8 of the context are compressed by the model once per knowledge hash (KnowledgeDigest,
+  persisted in brain-knowledge-digest.json / app storage); until it's ready, the newest facts that fit.
+- Context: `contextSize` 0 = auto: 16384 on the PC, 8192 on the phone (old saved 4096 → auto).
 - Android: the model is NOT in the APK (1.3 GB); `pushModel` puts it in `/sdcard/Android/data/com.codrutsoft.jav.brain/files/models/`.
   App ID `com.codrutsoft.jav.brain` for debug and release. 4 threads (3–6 measured the same on the S23).
 - Desktop GPU: `buildNative` builds llama.cpp with Vulkan when `/usr/include/vulkan/vulkan.h` and `glslc` exist

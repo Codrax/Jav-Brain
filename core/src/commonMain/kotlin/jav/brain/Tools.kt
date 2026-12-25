@@ -19,6 +19,7 @@ data class DeviceInfo(
     val kind get() = when (platform?.lowercase()) {
         "android", "ios" -> "phone"
         "linux", "windows", "macos", "mac" -> "computer"
+        "knowledge" -> "memory"
         else -> "device"
     }
 }
@@ -29,6 +30,8 @@ object ActionHints {
     /** Arguments that must be exactly these string keys, in this order (the device also takes others). */
     val stringArgs: Map<String, List<String>> = mapOf(
         "launch.app" to listOf("name"),
+        "knowledge.remember" to listOf("fact"),
+        "knowledge.forget" to listOf("fact"),
         "launch.close" to listOf("name"),
         "window.close" to listOf("match"),
         "android-call.dial" to listOf("to"),
@@ -68,6 +71,8 @@ object ActionHints {
         "android-message.send" to "to: contact name or number, text",
         "android-message.list" to "",
         "launch.close" to "name: the app to close",
+        "knowledge.remember" to "fact: one short sentence about the owner, third person",
+        "knowledge.forget" to "fact: words from the fact to forget",
         "window.close" to "match: the app or window to close",
         "android-install.uninstall" to "package",
     )
@@ -81,6 +86,7 @@ object ActionHints {
         "filesystem.read", "screenshot.take", "process.list", "services.list", "window.list", "launch.list",
         "process.run", "process.kill", "filesystem.delete", "filesystem.write", "android-install.apk",
         "packages.install", "packages.remove", "packages.upgrade", "services.control",
+        "knowledge.get", "knowledge.list",
     )
 
     fun describe(action: String) = action + "(" + (args[action] ?: "") + ")"

@@ -20,6 +20,8 @@ import jav.brain.ProxyKnowledge
 import jav.brain.StaticKnowledge
 import jav.brain.Supervisor
 import jav.brain.upgraded
+import jav.brain.withContext
+import jav.brain.FileDigestCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -84,7 +86,8 @@ object BrainHolder {
             if (config.outputUrl.isNotBlank()) sinks += HttpOutput(config.outputUrl)
             val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
             b = Supervisor(config, llm, { cap }, knowledge, { session }, MultiOutput(sinks) { b.log(LogLevel.WARN, it) },
-                System::currentTimeMillis, { LocalDateTime.now().format(fmt) })
+                System::currentTimeMillis, { LocalDateTime.now().format(fmt) },
+                FileDigestCache(File(app.filesDir, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) })
             logJob = scope.launch {
                 b.logEvents.collect {
                     when (it.level) {
@@ -122,7 +125,8 @@ object BrainHolder {
 
     fun loadConfig(context: Context): BrainConfig {
         val json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CONFIG, null)
-        val cfg = (json?.let { runCatching { BrainJson.decodeFromString(BrainConfig.serializer(), it) }.getOrNull() } ?: BrainConfig()).upgraded()
+        // Context: auto = 8192 on the phone (CPU, ~17 tok/s: more context = slower first prompt).
+        val cfg = (json?.let { runCatching { BrainJson.decodeFromString(BrainConfig.serializer(), it) }.getOrNull() } ?: BrainConfig()).upgraded().withContext(8_192)
         return if (cfg.deviceId.isBlank()) cfg.copy(deviceId = "${Build.MANUFACTURER} ${Build.MODEL}") else cfg
     }
 

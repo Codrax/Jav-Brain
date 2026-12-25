@@ -25,6 +25,8 @@ import jav.brain.ProxyKnowledge
 import jav.brain.StaticKnowledge
 import jav.brain.Supervisor
 import jav.brain.upgraded
+import jav.brain.withContext
+import jav.brain.FileDigestCache
 import jav.brain.debugui.BrainDebugScreen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,7 +84,8 @@ fun main(args: Array<String>) {
     if ("help" in opts) { println(USAGE.trimIndent()); return }
 
     val configFile = File(opts["config"] ?: "brain-config.json")
-    var config = (if (configFile.isFile) BrainJson.decodeFromString(BrainConfig.serializer(), configFile.readText()) else BrainConfig()).upgraded()
+    // Context: auto = 16384 on a PC (the GPU has room; the hybrid model keeps the cache small).
+    var config = (if (configFile.isFile) BrainJson.decodeFromString(BrainConfig.serializer(), configFile.readText()) else BrainConfig()).upgraded().withContext(16_384)
     if (config.deviceId.isBlank()) config = config.copy(deviceId = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("desktop"))
     opts["port"]?.toIntOrNull()?.let { config = config.copy(listenPort = it) }
     // On a PC the 4B is affordable (3–4 s a turn on the CPU) and much smarter: use it when it's there and nothing chose a model.
@@ -127,7 +130,8 @@ fun main(args: Array<String>) {
     val output = MultiOutput(sinks) { brain.log(LogLevel.WARN, it) }
 
     val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
-    brain = Supervisor(config, llm, gateway, knowledge, { session }, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) })
+    brain = Supervisor(config, llm, gateway, knowledge, { session }, output, System::currentTimeMillis, { LocalDateTime.now().format(fmt) }, FileDigestCache(File(configFile.absoluteFile.parentFile, "brain-knowledge-digest.json")), { jav.brain.RelativeDates.resolve(it) })
+
     startup.forEach { brain.log(LogLevel.DEBUG, it) }
     if (!llm.ready) brain.log(LogLevel.ERROR, "model not ready: ${llm.name}")
     brain.start()

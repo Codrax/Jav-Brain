@@ -317,3 +317,31 @@ class ConversationMemoryTest {
         assertEquals("Overheard (not for you): \"pass the salt\"", line)
     }
 }
+
+class KnowledgeDigestTest {
+    @Test fun summarizesOncePerHash() = runBlocking {
+        var calls = 0
+        val llm = object : Llm {
+            override val name = "fake"; override val ready = true
+            override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean): LlmResult {
+                calls++; return LlmResult("- The owner has a cat called Star.\n- The owner works from home on Fridays.")
+            }
+        }
+        val saved = mutableListOf<String>()
+        val cache = object : DigestCache {
+            override fun load(): Pair<String, List<String>>? = null
+            override fun save(hash: String, lines: List<String>) { saved += hash }
+        }
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val d = KnowledgeDigest({ llm }, { 40 }, cache, scope) { _, _ -> }
+        val facts = (1..30).map { "Fact number $it about the owner that takes some room." }
+        val k = Knowledge(hash = "h1", facts = facts)
+        val first = d.linesFor(k)
+        assertTrue(first.size < facts.size && first.last() == facts.last(), "newest facts while the summary is made")
+        withTimeout(2_000) { while (saved.isEmpty()) delay(10) }
+        assertEquals(listOf("The owner has a cat called Star.", "The owner works from home on Fridays."), d.linesFor(k))
+        d.linesFor(k); d.linesFor(k)
+        assertEquals(1, calls, "once per hash")
+        assertEquals(listOf("a"), d.linesFor(Knowledge(hash = "h2", facts = listOf("a"))), "small knowledge goes in as it is")
+    }
+}

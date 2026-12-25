@@ -46,9 +46,15 @@ class Supervisor(
     private val clock: () -> Long,
     /** "Thursday 25 December 2026, 19:40" in the device's time zone. */
     private val nowText: () -> String,
+    digestCache: DigestCache = NoDigestCache,
+    /** Rewrites relative dates in a fact before it's saved ("next Tuesday" → "on Tuesday 29 December 2026"). */
+    private val absoluteDates: (String) -> String = { it },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val inbox = Channel<Utterance>(Channel.UNLIMITED)
+    /** The facts compressed once per knowledge version when they outgrow their share (1/8) of the context. */
+    private val digest = KnowledgeDigest({ llm }, { config.model.contextSize / 8 }, digestCache, scope, ::log)
+    private fun withDigest(k: Knowledge) = k.copy(facts = digest.linesFor(k))
 
     private val _turns = MutableStateFlow<List<Turn>>(emptyList())
     /** Newest first. */
@@ -97,7 +103,7 @@ class Supervisor(
             refreshDevices(force = true)
             // Read the system prompt now, so the first utterance doesn't wait for it.
             val t0 = clock()
-            runCatching { llm.warm(PromptBuilder.system(config, knowledge.current(), _devices.value)) }
+            runCatching { llm.warm(PromptBuilder.system(config, withDigest(knowledge.current()), _devices.value)) }
             log(LogLevel.DEBUG, "system prompt ready in ${clock() - t0} ms")
         }
         log(LogLevel.INFO, "Brain ready · ${llm.name}")
@@ -315,7 +321,7 @@ class Supervisor(
             Msg("user", "$ctx\nTranscript: \"$it\"")
         }
         val newMsgs = listOfNotNull(sent) + extra
-        val system = PromptBuilder.system(config, k, devices)
+        val system = PromptBuilder.system(config, withDigest(k), devices)
         // Fit the conversation into the context window: system + conversation + new message + the reply.
         val budget = config.model.contextSize - config.model.maxTokens - ConversationMemory.estimate(system) - ConversationMemory.estimate(newMsgs) - 200
         val before = memory.summaryLines
@@ -348,7 +354,11 @@ class Supervisor(
         }
     }
 
-    private suspend fun act(a: PlannedAction): ActionOutcome {
+    private suspend fun act(a0: PlannedAction): ActionOutcome {
+        val a = if (a0.action == "knowledge.remember") {
+            val fact = (a0.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            if (fact == null) a0 else a0.copy(args = JsonObject(a0.args + ("fact" to kotlinx.serialization.json.JsonPrimitive(absoluteDates(fact)))))
+        } else a0
         val g = gateway() ?: return ActionOutcome(a.device, a.action, false, error = "no proxy configured")
         val dev = _devices.value.firstOrNull { it.name.equals(a.device, true) } ?: _devices.value.firstOrNull { it.uuid == a.device }
             ?: return ActionOutcome(a.device, a.action, false, error = "unknown device").also { log(LogLevel.WARN, "unknown device ${a.device}") }
@@ -416,7 +426,7 @@ class Supervisor(
         if (clock() - ctxAt < maxAgeMs) return ctxText
         val g = gateway() ?: return null
         refreshDevices(force = false)
-        val online = _devices.value.filter { it.connected }
+        val online = _devices.value.filter { it.connected && it.kind != "memory" }
         val text = if (online.isEmpty()) "none reachable." else coroutineScope {
             online.map { d ->
                 async {
