@@ -159,6 +159,22 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   rules: no unrelated substitute action, name only files/paths an action returned. Guard: app.settings needs a
   settings word (SETTINGS_WORDS).
 
+- **Web search** (owner: every Jav looks things up, GET-based, engine picked in Settings): `WebSearch` — DuckDuckGo html
+  (bot-blocks after ~6 quick queries → Wikipedia instead, said so), Wikipedia API (needs a named UA, "Jav/0.1 (local voice
+  assistant)"), SearXNG (JSON), custom URL with %s, off. Mojeek (captcha) and Brave (429) refuse. "this Jav" gets
+  `web.search` / `web.read`; "look up / search for / google …" with no action forces a search (SEARCH_ASK).
+  `web.search` also fetches pictures (`WebSearch.images`: DuckDuckGo i.js with a vqd token, SearXNG images, else Wikipedia
+  page images) into the outcome's `images`; Readable leaves them out of the model's prompt, Javy shows them.
+- **Vision** (`screen.look {device, question}` on "this Jav", only when the model has a vision file): the target device's
+  `screenshot.take` through the proxy → temp file → `Llm.see` (mtmd, a separate llama_context on the same model; the
+  mmproj loads lazily, found next to the model as `<family>-mmproj*.gguf`; image tokens PC 1536, phone 768, phone on CPU).
+  The Models page lists the vision file per installed model under "Image model". Untested end to end so far.
+- **Unload when idle** (owner, for RAM/battery): `IdleLlm` frees the model after `unloadAfterMin` idle minutes (0 = never)
+  and reloads it on the next request; the VPU has the same (`IdleSpeechToText`). Javy: Settings → Free memory when idle.
+- Never rebuild `:app-desktop:jar` / jvmJar / buildNative while the owner's PC Javy runs: it loads
+  `core/build/libs/core-jvm.jar` and `app-desktop/build/native/libjavllama.so` from here (a rebuild broke it once).
+  Build into a scratch folder instead; `:core:compileKotlinJvm`, `:core:jvmTest` and Android builds are fine.
+
 ## Next
 - Output module (port 7750?): Jav's own voice, done the owner's way. It should POST `/output/spoke` for echo suppression.
 - Knowledge & personality sync server (links to the proxy as a peer with a `knowledge` capability, `knowledge.get {hash}`).
