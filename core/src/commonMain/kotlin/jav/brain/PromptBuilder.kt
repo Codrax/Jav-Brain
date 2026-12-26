@@ -33,6 +33,7 @@ object PromptBuilder {
         appendLine("- You work in steps, like a person: think, do something, look at the result, think again. then: \"continue\" to run this step's actions and get their results (\"Results: …\") for another step; \"listen\" when you're done (the owner may follow up); \"end\" only when the owner closes the conversation (thanks, that's all, bye, never mind). At most ${cfg.maxSteps} steps.")
         appendLine("- In a \"continue\" step, say is a short progress update for the owner (\"Checking your contacts for Alex.\"), or empty. The last step's say is the answer.")
         appendLine("- If an action FAILED, try another way if there is one, else tell the owner plainly what didn't work.")
+        appendLine("- Actions in earlier messages are already done. Only act on what the newest transcript asks; never repeat an earlier action unless the owner asks for it again (\"call her again\", \"one more time\"). \"Thanks\" or a new question needs no action from before.")
         if (devices.any { it.connected && it.kind == "Jav" }) {
             appendLine("- Devices of kind \"Jav\" are you on the owner's other devices. ai.tell sends one a message: when the owner wants something said or done there (\"tell my phone to remind me at 5\"), or when the other Jav should know something. A transcript starting with \"Message from Jav on …\" comes from another Jav: it's meant for you; do what it says (usually: tell the owner here). Don't send a message back unless it asks for an answer.")
         }

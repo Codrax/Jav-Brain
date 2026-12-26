@@ -457,6 +457,7 @@ class QuitGuardTest {
         assertEquals(0, quits, "another app: blocked")
         assertTrue(out.said.last().startsWith("I can't close that"))
         for ((i, t) in listOf("Jav, close yourself.", "Quit Javy", "Jav, shut down.", "Jav, quit.").withIndex()) {
+            say("Jav, close kcalc.")   // a turn in between: these aren't repeats of the last turn
             say(t)
             assertEquals(i + 1, quits, t)
         }
@@ -492,5 +493,51 @@ class CancelTest {
         assertTrue(calls.isEmpty(), "no actions after cancel")
         assertTrue(out.said.isEmpty(), "nothing said")
         assertEquals("idle", b.state.value)
+    }
+}
+
+class RepeatTest {
+
+    /** Owner's bug: "call Alex", then "thank you" called Alex again (the model copied the action from the history). */
+    @Test fun earlierActionsAreNotRepeated() = runBlocking {
+        val calls = mutableListOf<String>()
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("p", "phone", "phone", true, listOf("android-call", "media"), listOf("android-call.dial", "media.key")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome { calls += "$action $args"; return ActionOutcome("phone", action, true) }
+        }
+        var reply = ""
+        val out = FakeOutput()
+        val b = Supervisor(BrainConfig(), FakeLlm { reply }, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        suspend fun say(text: String) {
+            val n = b.turns.value.size
+            b.onEvent(BrainEvent("transcript", "s", text = text))
+            withTimeout(5_000) { while (b.turns.value.size <= n || b.turns.value.first().status != "done") delay(10) }
+        }
+        val dial = """{"addressed":true,"reasoning":"x","intent":"call","possible":true,"then":"listen","say":"SAY","actions":[{"device":"phone","action":"android-call.dial","args":{"to":"Alex (Old)"}}]}"""
+        val next = """{"addressed":true,"reasoning":"x","intent":"next","possible":true,"then":"listen","say":"Next.","actions":[{"device":"phone","action":"media.key","args":{"key":"next"}}]}"""
+        reply = dial.replace("SAY", "Calling Alex.")
+        say("Jav, hook up the contact Alex bro.")
+        assertEquals(1, calls.size)
+        reply = dial.replace("SAY", "You're welcome!")
+        say("Thank you.")
+        assertEquals(1, calls.size, "thanks: no second call")
+        assertEquals("You're welcome!", out.said.last())
+        reply = dial.replace("SAY", "Calling Alex.")
+        say("Thanks.")   // two turns later: still not a repeat the owner asked for
+        assertEquals(1, calls.size, "two turns later: no second call")
+        say("Call him again.")
+        assertEquals(2, calls.size, "asked again")
+        reply = next
+        say("Jav, next song.")
+        say("Next song.")
+        assertEquals(4, calls.size, "the same request twice")
+        reply = dial.replace("SAY", "Calling Alex.")
+        say("Call Alex.")
+        assertEquals(5, calls.size)
+        val said = out.said.size
+        say("What's the weather like?")
+        assertEquals(5, calls.size, "a new question: no repeat")
+        assertTrue(out.said.drop(said).none { it == "Calling Alex." }, "the claim goes with the action")
     }
 }

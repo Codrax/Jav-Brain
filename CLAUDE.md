@@ -135,6 +135,12 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - App actions take args (`appActions: Map<String, suspend (JsonObject) -> Unit>`): Javy adds app.quiet {minutes} and
   app.mute.
 
+- **No repeated actions** (owner's bug: "call Alex", then "thank you" called Alex again: the 2B copied the action from
+  the history). Prompt rule: actions in earlier messages are already done. Guard (`dropRepeats`): an action identical
+  to one run in the last 10 minutes is dropped when the new words ask for nothing (no command verb: thanks, chat,
+  questions), unless they say "again / one more time", or share a word with the action, its args or the request that
+  ran it. A "Calling…" say on such words isn't spoken early. Bench: 2B and 4B, call → thanks → question → thanks: no repeats.
+
 ## Next
 - Output module (port 7750?): Jav's own voice, done the owner's way. It should POST `/output/spoke` for echo suppression.
 - Knowledge & personality sync server (links to the proxy as a peer with a `knowledge` capability, `knowledge.get {hash}`).

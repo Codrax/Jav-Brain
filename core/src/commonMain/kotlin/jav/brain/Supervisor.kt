@@ -313,7 +313,12 @@ class Supervisor(
 
         // Say it while the actions are still being generated, but only for words that are final.
         var saidEarly: String? = null
-        val early: (String, String) -> Unit = { s, kind -> saidEarly = s; scope.launch { say(u.sessionId, s, kind) } }
+        val early: (String, String) -> Unit = early@{ s, kind ->
+            // "Calling Alex." on words that ask for nothing ("thanks") may be a copied action that dropRepeats removes:
+            // wait for the checked decision instead of saying it early.
+            if (CLAIM.containsMatchIn(s) && !COMMAND.containsMatchIn(text) && !AGAIN.containsMatchIn(text)) return@early
+            saidEarly = s; scope.launch { say(u.sessionId, s, kind) }
+        }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
         val forAddressed = u.source == "peer" || u.source == "manual"
         var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord, u.deviceId, forAddressed)
@@ -410,6 +415,8 @@ class Supervisor(
         }
         // A failure must never end silently.
         if (anyFailed && steps.last().say.isBlank()) say(u.sessionId, "Sorry, that didn't work: ${outcomes.last { !it.ok }.error ?: "the device refused"}.")
+        val ran = steps.flatMap { it.actions }
+        if (ran.isNotEmpty()) recentActions = (recentActions + ran.map { Done(it, text, clock()) }).takeLast(12)
         if (resetAfterTurn) {
             resetAfterTurn = false
             memory.clear()   // the conversation only: "you last spoke" stays, so a follow-up still counts as addressed
@@ -599,6 +606,39 @@ class Supervisor(
 
     private fun addHistory(vararg m: Msg) = memory.add(*m)
 
+    /** The actions the last answered turn ran: a small model copies them into the next answer (owner's bug: "thank
+     *  you" after "call Alex" called Alex again). */
+    private class Done(val action: PlannedAction, val heard: String, val at: Long)
+    /** Actions run in the last minutes, with the words that asked for them. */
+    @Volatile private var recentActions: List<Done> = emptyList()
+
+    /**
+     * Drops actions that repeat one from the last 10 minutes when the new words ask for nothing to be done (thanks,
+     * chat, a question), unless the new words ask for it: "again / one more time / redo", a
+     * word from the action or its arguments ("call Alex" names Alex, "quit Javy" says quit), or a word of the last
+     * request (saying "next song" twice). Only the first step of a turn (later steps repeat on purpose: retries).
+     */
+    internal fun dropRepeats(d: Decision, heard: String): Decision {
+        val recent = recentActions.filter { clock() - it.at < 600_000 }
+        if (recent.isEmpty() || d.actions.isEmpty()) return d
+        // A new request in its own words ("shut down" after "quit Javy") is fine: the copies come on thanks, chat, questions.
+        if (AGAIN.containsMatchIn(heard) || COMMAND.containsMatchIn(heard)) return d
+        fun words(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 && it !in STOP && it !in NAMES }.toSet()
+        val words = words(heard)
+        val kept = d.actions.filter { a ->
+            val prior = recent.lastOrNull { it.action.device.equals(a.device, true) && it.action.action == a.action && it.action.args == a.args }
+                ?: return@filter true
+            val before = words(prior.heard)
+            val argWords = a.args.values.joinToString(" ") { (it as? kotlinx.serialization.json.JsonPrimitive)?.content ?: it.toString() }
+                .lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 && it !in STOP }
+            (argWords.any { it in words } || words(a.action.replace('.', ' ')).any { it in words } || before.any { it in words }).also { ok -> if (!ok) log(LogLevel.WARN, "dropped ${a.action}(${a.args}): repeats an earlier turn, not asked again") }
+        }
+        if (kept.size == d.actions.size) return d
+        val claimed = kept.isEmpty() && CLAIM.containsMatchIn(d.say)
+        return d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
+            say = if (claimed) "" else d.say)
+    }
+
     /**
      * Small models sometimes say "Calling 0712…" with no action at all. Catch claims of doing something that
      * aren't backed by an action, and say the truth instead. Also: nothing to wait for without actions.
@@ -623,6 +663,7 @@ class Supervisor(
                 else d.copy(actions = kept, say = "I didn't delete anything. Tell me which fact to forget.")
             }
         }
+        if (heard != null && !afterResults) d = dropRepeats(d, heard)
         // Quitting this app needs words about Jav itself: "Jav, close kcalc" made the 4B quit Javy.
         if (heard != null && d.actions.any { it.action == "app.quit" } && !QUIT_SELF.containsMatchIn(heard.trim())) {
             log(LogLevel.WARN, "blocked app.quit: \"$heard\" isn't about Jav itself")
@@ -655,6 +696,10 @@ class Supervisor(
         return out
     }
 
+    /** Words that ask for something to be done (not "thanks", not a question). */
+    private val COMMAND = Regex("""\b(call|dial|ring|phone|text|message|send|tell|play|pause|resume|stop|skip|next|previous|open|launch|start|close|quit|exit|kill|shut|turn|switch|set|mute|unmute|lock|unlock|volume|louder|quieter|remind|remember|forget|search|find|show|take|install|uninstall|restart|reboot|copy|type|press|hook|connect)\b""", RegexOption.IGNORE_CASE)
+    private val NAMES = setOf("jav", "javy", "jarvis", "hey", "yo")
+    private val AGAIN = Regex("""\b(again|one more time|once more|another one|redo|repeat( that| it)?|same thing|do it)\b""", RegexOption.IGNORE_CASE)
     private val FORGET = Regex("""\b(forget|remove|delete|erase)\b""", RegexOption.IGNORE_CASE)
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
