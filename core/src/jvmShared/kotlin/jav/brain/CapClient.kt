@@ -5,6 +5,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -152,6 +153,32 @@ class CapClient(
         return res.status to res.bodyAsText()
     }
 
+    /** Every device in the proxy's cap.conf, online or not (the client manager: owner). */
+    suspend fun clientList(): List<ProxyClient> {
+        val (st, body) = getJson("/clients")
+        if (st != HttpStatusCode.OK) error("proxy: $st ${body.take(200)}")
+        return BrainJson.parseToJsonElement(body).jsonArray.map { e ->
+            val o = e.jsonObject
+            fun str(k: String) = (o[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ProxyClient(o["uuid"]!!.jsonPrimitive.content, o["name"]!!.jsonPrimitive.content,
+                o["connected"]?.jsonPrimitive?.booleanOrNull == true, str("platform"), str("deviceName"),
+                (o["capabilities"] as? JsonArray)?.map { it.jsonPrimitive.content } ?: emptyList(),
+                str("host"), o["lastSeen"]?.jsonPrimitive?.longOrNull)
+        }
+    }
+
+    /** Removes a device from the proxy's cap.conf (needs a password login; its link is closed). */
+    suspend fun removeClient(uuid: String) {
+        val t = auth()
+        val res = http.delete("$base/clients/$uuid") { header("Authorization", "Bearer $t") }
+        when (res.status) {
+            HttpStatusCode.OK -> {}
+            HttpStatusCode.MethodNotAllowed, HttpStatusCode.NotFound ->
+                if ("no device" in res.bodyAsText()) error("not on the proxy any more") else error("this proxy can't remove devices: update it")
+            else -> error("proxy: ${res.status} ${res.bodyAsText().take(200)}")
+        }
+    }
+
     /** Connected devices with their usable actions. */
     override suspend fun devices(): List<DeviceInfo> {
         val (st, body) = getJson("/clients")
@@ -277,6 +304,51 @@ class ProxyKnowledge(
         }
         val k = have ?: return fallback
         return if (k.personality.isBlank()) k.copy(personality = fallback.personality) else k
+    }
+}
+
+/** A device in the proxy's cap.conf, as /clients lists it. */
+data class ProxyClient(
+    val uuid: String, val name: String, val connected: Boolean, val platform: String?, val deviceName: String?,
+    val capabilities: List<String>, val host: String?, val lastSeen: Long?,
+)
+
+/**
+ * The client manager (owner: Javy's Settings → Proxy → Clients): a password login held while the screen is open.
+ * An unknown certificate is refused, as everywhere in Javy (pin it with Save & connect first). Close it when done.
+ */
+class ProxyAdmin(url: String, fingerprint: String, password: String) : AutoCloseable {
+    private val c = CapClient(url, password, fingerprint, askTrust = { _, _ -> })
+    suspend fun list() = c.clientList()
+    suspend fun remove(uuid: String) = c.removeClient(uuid)
+    /** "added" | "updated" | "known". */
+    suspend fun add(uuid: String, name: String, key: String) = c.register(uuid.trim().lowercase(), name.trim(), key.trim())
+    override fun close() = c.close()
+
+    companion object {
+        /** A failure as the owner should read it (wrong password, certificate, unreachable). */
+        fun message(e: Throwable): String = generateSequence(e) { it.cause }.mapNotNull { it.message }.firstOrNull()
+            ?.removePrefix("proxy login: ")?.substringBefore(" (not retrying") ?: "can't reach the proxy"
+
+        /**
+         * A device's pairing block (what the DCM prints, `[uuid]` + `name=` + `key=`), or uuid / name / key lines in any
+         * order. Null = no uuid or key in it.
+         */
+        fun parseBlock(text: String): Triple<String, String, String>? {
+            var uuid: String? = null; var name = ""; var key: String? = null
+            for (raw in text.lines()) {
+                val l = raw.trim()
+                if (l.startsWith("#") || l.isEmpty()) continue
+                if (l.startsWith("[") && l.endsWith("]")) { uuid = l.drop(1).dropLast(1).trim(); continue }
+                when (l.substringBefore('=').trim().lowercase()) {
+                    "uuid" -> uuid = l.substringAfter('=').trim()
+                    "name" -> name = l.substringAfter('=').trim()
+                    "key" -> key = l.substringAfter('=').trim()
+                }
+            }
+            if (uuid == null || !jav.link.Auth.isUuid(uuid) || key.isNullOrBlank()) return null
+            return Triple(uuid.lowercase(), name, key)
+        }
     }
 }
 
