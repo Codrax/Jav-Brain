@@ -187,6 +187,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   search's pictures (the model never sees the links). Guards: "look up …" without web.search becomes one (unless contacts /
   files / apps / browser are named: the 2B opened Google, or searched the contacts); "save the pictures" always means
   the search's pictures (the 2B saved Google's page, or made up a link).
+- `clipboard.share {from}` (only that key: its hint once said "For: upload…" and the model wrote `for`); `from` matches a
+  name, a kind (phone / PC / computer) or part of a name. `filesystem.read`, `ai.ask`, `ai.info` count as reads (always one more step).
 - `clipboard.share {from?}` on "this Jav": the clipboard (text or image) of the device the owner is on → every other online
   device's clipboard.set. Android can't read images (Shizuku's command is text only).
 - **Own words by text** (owner: on speaker Jav told itself what it had read, in a loop): a transcript or live text with ≥ 3

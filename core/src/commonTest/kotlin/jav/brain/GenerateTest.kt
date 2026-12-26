@@ -186,3 +186,26 @@ class ReadFileTest {
         assertEquals("It says: Penguins can't fly.", b.turns.value.first().decision?.say)
     }
 }
+
+class ClipboardShareFromTest {
+    /** Owner: "tell the phone to copy the contents of the clipboard to the computer" read the PC's (from didn't match). */
+    @Test fun fromThePhoneReadsThePhone() = runBlocking {
+        val calls = mutableListOf<String>()
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(
+                DeviceInfo("u1", "codrut-desktop", "linux", true, listOf("clipboard"), listOf("clipboard.get", "clipboard.set")),
+                DeviceInfo("u2", "samsung SM-S911B", "android", true, listOf("clipboard"), listOf("clipboard.get", "clipboard.set")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+                calls += "$uuid $action"
+                return ActionOutcome(uuid, action, true, buildJsonObject { if (action == "clipboard.get") put("text", JsonPrimitive("hi")) })
+            }
+        }
+        val llm = FakeLlm { p -> if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "this Jav", "action": "clipboard.share", "args": {"from": "phone"}}]}""" }
+        val b = Supervisor(BrainConfig(speculative = false, deviceId = "codrut-desktop"), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
+        b.start(); b.input("Jav, copy the phone's clipboard to the computer")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(listOf("u2 clipboard.get", "u1 clipboard.set"), calls)
+    }
+}

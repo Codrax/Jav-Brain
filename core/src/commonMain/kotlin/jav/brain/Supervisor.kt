@@ -963,7 +963,11 @@ class Supervisor(
         val devs = _devices.value.filter { it.connected }
         val named = (args["from"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val here = heardOnNow.ifBlank { config.deviceId }
+        val n = named.lowercase().removePrefix("my ").removePrefix("the ")
+        val asKind = when (n) { "pc", "computer", "laptop", "desktop" -> "computer"; "phone", "mobile", "tablet" -> n.replace("mobile", "phone"); else -> null }
         val src = devs.firstOrNull { named.isNotEmpty() && it.name.equals(named, true) }
+            ?: devs.firstOrNull { asKind != null && it.kind == asKind && "clipboard.get" in it.actions }
+            ?: devs.firstOrNull { n.length >= 3 && it.name.contains(n, true) && "clipboard.get" in it.actions }
             ?: devs.firstOrNull { it.name.equals(here, true) || it.model.equals(here, true) }
             ?: devs.firstOrNull { "clipboard.get" in it.actions && it.kind == "computer" }
             ?: return ActionOutcome(self.name, "clipboard.share", false, error = "no device to read the clipboard from")
