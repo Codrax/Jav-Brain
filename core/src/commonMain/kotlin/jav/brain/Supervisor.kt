@@ -88,8 +88,8 @@ class Supervisor(
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
         listOf("conversation") + if (appActions.isEmpty()) emptyList() else listOf("app"), listOf("conversation.reset") + appActions.keys)
-    /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings). */
-    @Volatile var appActions: Map<String, suspend () -> Unit> = emptyMap()
+    /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings); they get the action's args. */
+    @Volatile var appActions: Map<String, suspend (JsonObject) -> Unit> = emptyMap()
     @Volatile private var resetAfterTurn = false
     /** The proxy's devices plus this brain's own actions. */
     private fun allDevices() = listOf(self) + _devices.value
@@ -232,13 +232,23 @@ class Supervisor(
         }
     }
 
+    /**
+     * The claim's "heat" (owner's call: the Jav you talked to last should win a shared wake word). The wake score
+     * (0..1) plus up to 1.0 for recency, fading over ~5 minutes since this Jav last answered: a Jav answered a minute
+     * ago beats one that heard the word a little better.
+     */
+    internal fun heat(score: Double): Double {
+        val since = lastSpokeAt.takeIf { it > 0 }?.let { clock() - it } ?: return score
+        return score + kotlin.math.exp(-since / 300_000.0)
+    }
+
     /** Asks the proxy's referee whether this brain answers the wake word, or another one that heard it too. */
     private fun claimWake(sid: String, score: Double) {
         val n = network() ?: return
         val verdict = CompletableDeferred<Boolean>()
         verdicts[sid] = verdict
         scope.launch {
-            val v = n.claim(score)
+            val v = n.claim(heat(score))
             if (v == null || v.lead) {
                 if (v != null && v.claims > 1) log(LogLevel.INFO, "${v.claims} Javs heard it: this one answers")
                 verdict.complete(true)
@@ -487,7 +497,7 @@ class Supervisor(
         if (a.device.equals(self.name, true) || a.device == SELF) {
             appActions[a.action]?.let { run ->
                 log(LogLevel.INFO, "this Jav: ${a.action}")
-                return try { run(); ActionOutcome(self.name, a.action, true, buildJsonObject { put("done", kotlinx.serialization.json.JsonPrimitive(true)) }) }
+                return try { run(a.args); ActionOutcome(self.name, a.action, true, buildJsonObject { put("done", kotlinx.serialization.json.JsonPrimitive(true)) }) }
                 catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
             }
             if (a.action != "conversation.reset") return ActionOutcome(self.name, a.action, false, error = "unknown action")

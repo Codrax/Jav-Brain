@@ -130,6 +130,11 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   with a screen (Javy): unknown or changed proxy certificates are refused and reported. Null = trust on first use.
 - `Supervisor.control()` lets the host app run a proxy action (Javy saves personality/facts with knowledge.set, hidden from the model).
 
+- Wake referee **heat** (owner: the Jav talked to last wins): the claim sent to the proxy is wake score (0..1) + up to
+  1.0 for recency, exp(−since last answer / 5 min) (`Supervisor.heat`). The proxy picks the highest.
+- App actions take args (`appActions: Map<String, suspend (JsonObject) -> Unit>`): Javy adds app.quiet {minutes} and
+  app.mute.
+
 ## Next
 - Output module (port 7750?): Jav's own voice, done the owner's way. It should POST `/output/spoke` for echo suppression.
 - Knowledge & personality sync server (links to the proxy as a peer with a `knowledge` capability, `knowledge.get {hash}`).
