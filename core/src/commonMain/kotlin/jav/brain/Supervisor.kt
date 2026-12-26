@@ -923,7 +923,21 @@ class Supervisor(
             if (ownerOnly.isEmpty()) "" else ". Only the owner can use (not you): " + ownerOnly.joinToString(", ")
     }
 
-    private suspend fun act(a0: PlannedAction): ActionOutcome {
+    /**
+     * A device with no screen (the CalDAV / email / Matrix servers) answers an "ask" action with "CONFIRM: <what>":
+     * the owner is asked on this Jav's screen and, on their OK, it's sent again with `_confirmed`.
+     */
+    private suspend fun act(a: PlannedAction): ActionOutcome {
+        val out = actOnce(a)
+        val what = out.error?.takeIf { !out.ok && it.startsWith("CONFIRM: ") && CONFIRMED !in a.args }?.removePrefix("CONFIRM: ") ?: return out
+        val ask = confirmSend ?: return out.copy(error = "\"${a.action}\" needs the owner's OK on a screen, and this Jav has none")
+        log(LogLevel.INFO, "${a.action}: asking the owner ($what)")
+        val ok = try { ask(a.action, "${a.device}: $what") } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
+        if (!ok) return out.copy(error = "the owner didn't allow it ($what)")
+        return actOnce(a.copy(args = JsonObject(a.args + (CONFIRMED to kotlinx.serialization.json.JsonPrimitive(true)))))
+    }
+
+    private suspend fun actOnce(a0: PlannedAction): ActionOutcome {
         currentU?.committed = true
         val a = when (a0.action) {
             "knowledge.remember" -> (a0.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull

@@ -334,3 +334,5 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   popup with the whole draft); no hook = nothing is sent. email.send to a name looks the address up with
   contacts.viewcontacts on every device that has contacts (several people → asks which). Hints for the new modules'
   actions (contacts.*, calendar.*event*, tasks.* = the CalDAV server's, email.*, message.*) are in Tools.kt.
+- **"CONFIRM: …" from a screenless device** (Jav-Caldav, Jav-Email, Jav-Matrix run with `askThroughClient`): `act()` asks
+  the owner with `confirmSend` (the same popup) and sends the action again with `_confirmed`; no screen / no = not done.

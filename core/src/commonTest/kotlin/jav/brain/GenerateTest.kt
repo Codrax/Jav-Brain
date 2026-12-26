@@ -534,6 +534,31 @@ class WorkflowsTest {
         }
     }
 
+    // A screenless device (the CalDAV server) answers an "ask" action with "CONFIRM: …": asked here, then sent again.
+    @Test fun screenlessDeviceAsksThroughThisScreen() = runBlocking {
+        for (allow in listOf(false, true)) {
+            val gw = object : DeviceGateway {
+                val calls = mutableListOf<String>()
+                override suspend fun devices() = listOf(DeviceInfo("cd", "CalDAV", "caldav", true, listOf("calendar"), listOf("calendar.deleteevent")))
+                override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+                    calls += "$action ${args["_confirmed"]}"
+                    return if (args["_confirmed"] == null) ActionOutcome("CalDAV", action, false, error = "CONFIRM: delete the event \"Dentist\"")
+                    else ActionOutcome("CalDAV", action, true)
+                }
+            }
+            var n = 0
+            val llm = FakeLlm { if (n++ == 0) """{"addressed": true, "then": "listen", "say": "Deleting it.", "actions": [{"device": "CalDAV", "action": "calendar.deleteevent", "args": {"event": "Dentist", "calendar": ""}}]}"""
+                else """{"addressed": true, "then": "listen", "say": "Done.", "actions": []}""" }
+            val b = brain(gw, llm)
+            var asked = ""
+            b.confirmSend = { _, text -> asked = text; allow }
+            b.start(); b.input("Jav, delete the dentist event")
+            withTimeout(10_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+            assertTrue("Dentist" in asked, asked)
+            assertEquals(if (allow) listOf("calendar.deleteevent null", "calendar.deleteevent true") else listOf("calendar.deleteevent null"), gw.calls)
+        }
+    }
+
     // Owner: "it keeps using browser.open instead of its own headless browser".
     @Test fun readingAPageIsWebReadNotTheBrowser() = runBlocking {
         val gw = object : DeviceGateway {
