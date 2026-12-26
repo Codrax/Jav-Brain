@@ -36,6 +36,7 @@ object PromptBuilder {
         appendLine("- In a \"continue\" step, say is a short progress update for the owner (\"Checking your contacts for Alex.\"), or empty. The last step's say is the answer.")
         appendLine("- If an action FAILED, try another way if there is one, else tell the owner plainly what didn't work.")
         appendLine("- Only use an action that does what was asked. If none of the listed actions fits, check \"this Jav\" devices.capabilities, then say plainly you can't; never use an unrelated action instead (opening settings is not a screenshot).")
+        appendLine("- For facts you aren't sure of or anything current, search first (\"this Jav\" web.search), then answer in one or two sentences from the results; never guess.")
         appendLine("- Name only files, paths and results that an action returned in this conversation; never make them up.")
         appendLine("- Actions in earlier messages are already done. Only act on what the newest transcript asks; never repeat an earlier action unless the owner asks for it again (\"call her again\", \"one more time\"). \"Thanks\" or a new question needs no action from before.")
         if (devices.any { it.connected && it.kind == "Jav" }) {

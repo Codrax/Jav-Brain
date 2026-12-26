@@ -216,6 +216,8 @@ private fun ConfigCard(c: BrainConfig, processors: List<String>, onApply: (Brain
     var capPin by remember(c) { mutableStateOf(c.capFingerprint) }
     var out by remember(c) { mutableStateOf(c.outputUrl) }
     var spec by remember(c) { mutableStateOf(c.speculative) }
+    var engine by remember(c) { mutableStateOf(c.searchEngine) }
+    var searchUrl by remember(c) { mutableStateOf(c.searchUrl) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Config (Apply restarts the brain)", style = MaterialTheme.typography.titleSmall)
@@ -237,6 +239,9 @@ private fun ConfigCard(c: BrainConfig, processors: List<String>, onApply: (Brain
             Field(capPw, { capPw = it }, "proxy password", secret = true)
             Field(capPin, { capPin = it }, "proxy certificate SHA-256 (empty = trust first seen)")
             Field(out, { out = it }, "output module URL (empty = none)")
+            Dropdown("Web search", engine, listOf("duckduckgo", "wikipedia", "searxng", "custom", "off"), { it }) { engine = it }
+            if (engine == "searxng" || engine == "custom")
+                Field(searchUrl, { searchUrl = it }, if (engine == "searxng") "SearXNG address (https://…)" else "search URL with %s for the query")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(spec, { spec = it }); Spacer(Modifier.width(8.dp)); Text("start deciding on live text", fontSize = 13.sp)
             }
@@ -245,7 +250,7 @@ private fun ConfigCard(c: BrainConfig, processors: List<String>, onApply: (Brain
                     ownerName = owner.trim(),
                     model = c.model.copy(kind = if (local) "local" else "openai", processor = processor, path = path.trim(), url = url.trim(), name = name.trim(), apiKey = key.trim()),
                     capUrl = cap.trim(), capPassword = capPw, capFingerprint = capPin.trim(),
-                    outputUrl = out.trim(), speculative = spec,
+                    outputUrl = out.trim(), speculative = spec, searchEngine = engine, searchUrl = searchUrl.trim(),
                 ))
             }) { Text("Apply") }
         }

@@ -68,6 +68,10 @@ data class BrainConfig(
     val maxSteps: Int = 6,
     /** Start deciding on the live text as soon as the user stops talking (the final transcript confirms it or restarts). */
     val speculative: Boolean = true,
+    /** Web search (the brain's web.search): "duckduckgo" | "wikipedia" | "searxng" | "custom" | "off". */
+    val searchEngine: String = "duckduckgo",
+    /** searxng: the instance's address (https://searx.example); custom: a URL with %s for the query. */
+    val searchUrl: String = "",
 )
 
 /**

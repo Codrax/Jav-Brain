@@ -13,3 +13,5 @@ models/**/*.gguf
 brain-config.json
 brain-knowledge.json
 brain-knowledge-digest.json
+models/**/*.part
+models/**/custom-models.json

@@ -87,7 +87,10 @@ class Supervisor(
     private val memory = ConversationMemory { config.historyTurns }
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
-        listOf("conversation") + if (appActions.isEmpty()) emptyList() else listOf("app"), listOf("conversation.reset", "devices.capabilities") + appActions.keys)
+        listOf("conversation") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web") else emptyList()),
+        listOf("conversation.reset", "devices.capabilities") + (if (webOn) listOf("web.search", "web.read") else emptyList()) + appActions.keys)
+    private val webOn get() = config.searchEngine != "off"
+    private val web = WebSearch { config }
     /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings); they get the action's args. */
     @Volatile var appActions: Map<String, suspend (JsonObject) -> Unit> = emptyMap()
     @Volatile private var resetAfterTurn = false
@@ -318,6 +321,7 @@ class Supervisor(
             // wait for the checked decision instead of saying it early.
             if (CLAIM.containsMatchIn(s) && !COMMAND.containsMatchIn(text) && !AGAIN.containsMatchIn(text)) return@early
             if (YOUR_NAME.containsMatchIn(text)) return@early   // checked first (who-is-who mix-ups)
+            if (webOn && SEARCH_ASK.containsMatchIn(text)) return@early   // may become a search (the model answers from memory)
             saidEarly = s; scope.launch { say(u.sessionId, s, kind) }
         }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
@@ -515,6 +519,14 @@ class Supervisor(
                 return try { run(a.args); ActionOutcome(self.name, a.action, true, buildJsonObject { put("done", kotlinx.serialization.json.JsonPrimitive(true)) }) }
                 catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
             }
+            if (a.action == "web.search" || a.action == "web.read") {
+                val arg = (a.args[if (a.action == "web.search") "query" else "url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                log(LogLevel.INFO, "${a.action}: $arg")
+                return try {
+                    val text = if (a.action == "web.search") web.searchText(arg) else web.read(arg)
+                    ActionOutcome(self.name, a.action, true, buildJsonObject { put(if (a.action == "web.search") "results" else "text", kotlinx.serialization.json.JsonPrimitive(text)) })
+                } catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
+            }
             if (a.action == "devices.capabilities") return ActionOutcome(self.name, a.action, true, buildJsonObject {
                 put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
             })
@@ -693,6 +705,15 @@ class Supervisor(
             val me = config.name.ifBlank { "Jav" }
             if (!d.say.contains(me, true)) { log(LogLevel.WARN, "asked its own name, said \"${d.say}\": fixed"); d = d.copy(say = "I'm $me.") }
         }
+        // "Look it up / search the web / google it": the 2B and 4B answered from memory anyway. Search for them.
+        if (heard != null && webOn && d.addressed && !afterResults && d.actions.isEmpty() && SEARCH_ASK.containsMatchIn(heard)) {
+            val q = searchQuery(heard)
+            if (q.isNotBlank()) {
+                log(LogLevel.WARN, "asked to look it up, answered without searching: searching \"$q\"")
+                d = d.copy(actions = listOf(PlannedAction(self.name, "web.search", buildJsonObject { put("query", kotlinx.serialization.json.JsonPrimitive(q)) })),
+                    then = "continue", say = "Looking it up.", possible = true)
+            }
+        }
         // Opening the settings needs the word: "take a screenshot" opened them twice (2B and 4B grabbed the nearest action).
         if (heard != null && d.actions.any { it.action == "app.settings" } && !SETTINGS_WORDS.containsMatchIn(heard)) {
             log(LogLevel.WARN, "blocked app.settings: \"$heard\" doesn't ask for the settings")
@@ -742,6 +763,13 @@ class Supervisor(
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
     private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
+    private val SEARCH_ASK = Regex("""\b(look (it |that |this )?up|search (the web|online|the internet|for)|google|check online|on the (web|internet))\b""", RegexOption.IGNORE_CASE)
+    /** "Jav, look up how tall the Eiffel Tower is." → "how tall the Eiffel Tower is" */
+    private fun searchQuery(heard: String): String = heard
+        .replace(Regex("""^\W*(hey\s+|ok\s+)?(jav|javy|jarvis|jav jav)\b\W*""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""\b(can you |could you |please |)(look (it |that |this )?up|search (the web|online|the internet)( for)?|search for|google|check online)( for)?\b""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""\b(on the (web|internet)|online)\b""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""\s+"""), " ").trim().trim('.', '?', '!', ',', ' ')
     private val SETTINGS_WORDS = Regex("""\b(settings?|preferences|options|config(uration)?|setup)\b""", RegexOption.IGNORE_CASE)
     /** "close yourself", "quit Javy", "Jav, shut down", "Jav, quit." */
     private val QUIT_SELF = Regex(

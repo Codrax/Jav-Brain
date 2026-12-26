@@ -182,6 +182,7 @@ fun main(args: Array<String>) {
                 println(buildJsonObject {
                     put("input", JsonPrimitive(t.input)); put("expect", JsonPrimitive(line.substringAfter(" ## ", "")))
                     put("status", JsonPrimitive(t.status)); put("raw", JsonPrimitive(t.raw))
+                    put("steps", JsonPrimitive(t.steps.joinToString(" | ") { st -> st.actions.joinToString(",") { "${it.action}${it.args}" } + " → " + st.say }))
                     put("promptTokens", JsonPrimitive(t.promptTokens)); put("promptMs", JsonPrimitive(t.promptMs))
                     put("genTokens", JsonPrimitive(t.genTokens)); put("genMs", JsonPrimitive(t.genMs)); put("totalMs", JsonPrimitive(t.totalMs)); put("cache", JsonPrimitive(t.cache ?: ""))
                 })
