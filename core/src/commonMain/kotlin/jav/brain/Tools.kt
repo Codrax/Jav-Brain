@@ -68,6 +68,8 @@ object ActionHints {
         "workflows.change_step" to listOf("name", "number", "step"), "workflows.remove_step" to listOf("name", "number"),
         "workflows.move_step" to listOf("name", "from", "to"), "workflows.export" to listOf("name", "path"),
         "ai.tell" to listOf("text"),
+        "android.createtask" to listOf("title", "notes", "due", "priority"), "android.viewtasks" to listOf("search", "done"),
+        "android.edittask" to listOf("task", "title", "notes", "due", "priority", "done"),
         "knowledge.forget" to listOf("fact"),
         "launch.close" to listOf("name"),
         "window.close" to listOf("match"),
@@ -139,6 +141,9 @@ object ActionHints {
         "services.list" to "", "services.status" to "name", "services.control" to "name, op: start|stop|restart",
         "packages.install" to "package", "packages.remove" to "package", "packages.upgrade" to "",
         "android-contacts.search" to "query: a name, empty = all -> names and numbers",
+        "android.createtask" to "title; notes, due (YYYY-MM-DD for a day, YYYY-MM-DDTHH:MM for a time; work it out from Now), priority (high, medium, low): only if said",
+        "android.viewtasks" to "search: words in the task, empty = all; done: false = open ones (default), true = finished, all -> tasks with due dates",
+        "android.edittask" to "task: its title as said; then only what changes: title, notes, due (none clears it), priority, done (true = mark it done)",
         "android-call.dial" to "to: the contact's name as said (e.g. Alex) or a number; names are looked up in the contacts",
         "android-call.end" to "",
         "android-message.send" to "to: contact name or number, text",
@@ -178,7 +183,7 @@ object ActionHints {
      */
     /** Actions that only read something: their result has to be told to the owner (another step reads it). */
     val reads = setOf(
-        "info.get", "media.info", "android-contacts.search", "android-message.list", "clipboard.get",
+        "info.get", "media.info", "android-contacts.search", "android.viewtasks", "android-message.list", "clipboard.get",
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",
         "usage.get", "math.calc", "random.generate", "units.convert", "weather.get", "exchange.convert", "filesystem.search", "terminal.run",
