@@ -449,6 +449,25 @@ class WorkflowsTest {
         assertEquals("Happy birthday, Ana! Have a great day.", (pill.args!!["text"] as JsonPrimitive).content)
     }
 
+    // Owner: "it kept trying to use edittask" to mark a task done.
+    @Test fun doneGoesToCompletetask() = runBlocking {
+        val gw = object : DeviceGateway {
+            val calls = mutableListOf<String>()
+            override suspend fun devices() = listOf(DeviceInfo("p1", "samsung SM-S911B", "android", true, listOf("android"),
+                listOf("android.edittask", "android.completetask", "android.viewtasks")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+                calls += "$action $args"; return ActionOutcome("samsung SM-S911B", action, true, buildJsonObject { put("task", JsonPrimitive("Feed the cat")) })
+            }
+        }
+        var n = 0
+        val llm = FakeLlm { if (n++ == 0) """{"addressed": true, "then": "listen", "say": "Done.", "actions": [{"device": "samsung SM-S911B", "action": "android.edittask", "args": {"task": "feed the cat", "list": "", "title": "", "due": "", "reminder": "", "notes": "", "priority": "", "move_to": ""}}]}"""
+            else """{"addressed": true, "then": "listen", "say": "Done.", "actions": []}""" }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, mark feed the cat as done")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(gw.calls.first().startsWith("""android.completetask {"task":"feed the cat","done":"true""""), gw.calls.toString())
+    }
+
     @Test fun closestWorkflowName() {
         val names = listOf("Wake PC", "Morning routine", "Night")
         assertEquals("Wake PC", closestName("WakeBC", names))

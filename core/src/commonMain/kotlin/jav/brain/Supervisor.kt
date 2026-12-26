@@ -1587,6 +1587,20 @@ class Supervisor(
             d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
                 say = if (kept.isEmpty()) "I'd need you to ask me to run a command for that." else d.say)
         }
+        // Done / not done is completetask (owner: "it kept trying to use edittask"): an edittask on those words becomes one.
+        if (heard != null && DONE_WORDS.containsMatchIn(heard) && d.actions.any { it.action == "android.edittask" }) {
+            val undo = UNDONE_WORDS.containsMatchIn(heard)
+            d = d.copy(actions = d.actions.map { pa ->
+                if (pa.action != "android.edittask") pa else {
+                    log(LogLevel.WARN, "android.edittask on \"$heard\" → android.completetask")
+                    pa.copy(action = "android.completetask", args = buildJsonObject {
+                        put("task", pa.args["task"] ?: kotlinx.serialization.json.JsonPrimitive(""))
+                        put("done", kotlinx.serialization.json.JsonPrimitive((!undo).toString()))
+                        pa.args["list"]?.let { put("list", it) }
+                    })
+                }
+            })
+        }
         if (heard != null && d.actions.any { it.action == "process.end" } && !END_WORDS.containsMatchIn(heard)) {
             log(LogLevel.WARN, "blocked process.end: \"$heard\" doesn't ask to end a program")
             val kept = d.actions.filter { it.action != "process.end" }
@@ -1724,6 +1738,8 @@ class Supervisor(
         return tellDecision(peer, msg, ask = m.groups["verb"]!!.value.equals("ask", true))
     }
 
+    private val DONE_WORDS = Regex("""\b(done|complete|completed|finished|finish|check(ed)? off|tick(ed)? off|uncheck|untick|not done|undone|incomplete|reopen)\b""", RegexOption.IGNORE_CASE)
+    private val UNDONE_WORDS = Regex("""\b(not done|undone|uncheck|untick|incomplete|not (complete|completed|finished)|reopen|unmark|open again)\b""", RegexOption.IGNORE_CASE)
     private val COMPOSE = Regex("""\b(write|compose|draft|make|create|come up with|give me|prepare|rewrite|reword|translate)\b.{0,40}\b(message|text|sms|email|e-mail|mail|reply|answer|post|tweet|caption|letter|poem|note|bio|description|status|toast|speech|invitation|invite|greeting|wish|wishes|story|joke|slogan)s?\b""", RegexOption.IGNORE_CASE)
 
     /** The written part of an answer: after a lead-in ("Here's your message:"), quotes trimmed; null when too short. */

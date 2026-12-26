@@ -143,8 +143,9 @@ object ActionHints {
         "android-contacts.search" to "query: a name, empty = all -> names and numbers",
         "android.createtask" to "title; due (YYYY-MM-DD for a day, YYYY-MM-DDTHH:MM for a time; work it out from Now) only when the owner says due / by / deadline: it also reminds when due; reminder (YYYY-MM-DDTHH:MM) only when the owner says remind me; both if both are said; notes, priority (high, medium, low), list (a list's name): only if said, else empty (the owner's default list)",
         "android.viewtasks" to "search: words in the task, empty = all; done: false = open ones (default), true = finished, all; list: only that list if the owner names one, else empty = every list -> the tasks (title, due, list, done) and how many are open / finished",
-        "android.edittask" to "task: its title as said; list: only if the owner names the list it's in, else empty = every list; then only what changes: title (rename), notes (the description), due (only for a due date / deadline; none clears it), reminder (only for remind me: YYYY-MM-DDTHH:MM, none removes it), priority, move_to (another list); empty = unchanged",
-        "android.completetask" to "task: its title as said; done: true = mark it done, false = not done again; list: only if named, else empty",
+        "android.edittask" to "NOT for marking done / not done (that is android.completetask). task: its title as said; list: only if the owner names the list it's in, else empty = every list; then only what changes: title (rename), notes (the description), due (only for a due date / deadline; none clears it), reminder (only for remind me: YYYY-MM-DDTHH:MM, none removes it), priority, move_to (another list); empty = unchanged",
+        "android.viewlists" to "-> the owner's task lists: name, open tasks, which one new tasks go to",
+        "android.completetask" to "THE action to mark a task done / completed / finished, or not done again. task: its title as said; done: true = done, false = not done; list: only if named, else empty",
         "android-call.dial" to "to: the contact's name as said (e.g. Alex) or a number; names are looked up in the contacts",
         "android-call.end" to "",
         "android-message.send" to "to: contact name or number, text",
@@ -184,7 +185,7 @@ object ActionHints {
      */
     /** Actions that only read something: their result has to be told to the owner (another step reads it). */
     val reads = setOf(
-        "info.get", "media.info", "android-contacts.search", "android.viewtasks", "android-message.list", "clipboard.get",
+        "info.get", "media.info", "android-contacts.search", "android.viewtasks", "android.viewlists", "android-message.list", "clipboard.get",
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",
         "usage.get", "math.calc", "random.generate", "units.convert", "weather.get", "exchange.convert", "filesystem.search", "terminal.run",
