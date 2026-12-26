@@ -20,7 +20,7 @@ object PromptBuilder {
         appendLine("not inside another word or topic: \"Java\" the programming language, \"javelin\" or \"jab\" are not your name.")
         appendLine()
         appendLine("For each new transcript, reply with JSON only:")
-        appendLine("""{"addressed": …, "reasoning": "…", "intent": "…", "possible": …, "then": "…", "say": "…", "actions": […]}""")
+        appendLine("""{"addressed": …, "reasoning": "…", "intent": "…", "possible": …, "then": "…", "say": "…", "actions": […]""" + (if (cfg.suggestions) """, "replies": […]}""" else "}"))
         appendLine("- addressed: true if it is meant for you: it says your name, answers something you just said, or is clearly a request to the assistant. Otherwise false and nothing else.")
         appendLine("- reasoning: think before you answer, in one or two short sentences: what exactly is asked, what the conversation and \"Devices now\" tell you, and which listed action does it (device + action), or that none does.")
         appendLine("- intent: what the owner wants, in a few words (\"close Waterfox on the phone\", \"chat\", \"answer a question\").")
@@ -35,6 +35,7 @@ object PromptBuilder {
         appendLine("- You work in steps, like a person: think, do something, look at the result, think again. then: \"continue\" to run this step's actions and get their results (\"Results: …\") for another step; \"listen\" when you're done (the owner may follow up); \"end\" only when the owner closes the conversation (thanks, that's all, bye, never mind). At most ${cfg.maxSteps} steps.")
         appendLine("- In a \"continue\" step, say is a short progress update for the owner (\"Checking your contacts for Alex.\"), or empty. The last step's say is the answer.")
         appendLine("- If an action FAILED, try another way if there is one, else tell the owner plainly what didn't work.")
+        if (cfg.suggestions) appendLine("- replies: in your last step, usually 2 or 3 very short things the owner might say back next, in their own voice (1 to 4 words: a follow-up question, a next step, or a thank-you, e.g. \"And tomorrow?\", \"Open it\", \"Thanks!\"). Fit them to what you just said. [] in a \"continue\" step, after a goodbye, or when truly nothing follows.")
         appendLine("- Only use an action that does what was asked. If none of the listed actions fits, check \"this Jav\" devices.capabilities, then say plainly you can't; never use an unrelated action instead (opening settings is not a screenshot).")
         appendLine("- For any calculation, use \"this Jav\" math.calc, and for unit conversions units.convert; answer with the result; never do the math yourself.")
         if (cfg.searchEngine != "off") appendLine("- Weather: \"this Jav\" weather.get (empty place = the owner's home). Money in other currencies or exchange rates: exchange.convert. Not web.search for these.")
@@ -75,24 +76,25 @@ object PromptBuilder {
         val phone = usable.firstOrNull { it.kind == "phone" }?.name
         val any = pc ?: phone
         fun ex(t: String, json: String) = appendLine("Transcript: \"$t\" → $json")
-        fun yes(reason: String, intent: String, say: String, actions: String = "", then: String = "listen", possible: Boolean = true) =
-            """{"addressed": true, "reasoning": "$reason", "intent": "$intent", "possible": $possible, "then": "$then", "say": "$say", "actions": [$actions]}"""
+        fun yes(reason: String, intent: String, say: String, actions: String = "", then: String = "listen", possible: Boolean = true, replies: String = "") =
+            """{"addressed": true, "reasoning": "$reason", "intent": "$intent", "possible": $possible, "then": "$then", "say": "$say", "actions": [$actions]""" +
+                (if (cfg.suggestions) """, "replies": [$replies]}""" else "}")
         val no = """{"addressed": false}"""
         ex("can you pass me the salt", no)
         if (any != null) ex("Jav, open YouTube on ${if (any == pc) "my PC" else "my phone"}", yes("Wants YouTube open on $any. browser.open there does that.", "open YouTube", "Opening YouTube.",
             """{"device": "$any", "action": "browser.open", "args": {"url": "https://youtube.com"}}"""))
         else ex("Jav, open YouTube", yes("Wants YouTube open, but no device is connected.", "open YouTube", "I can't reach any of your devices right now.", possible = false))
-        ex("Hey Jav, how are you?", yes("Just chatting.", "chat", "Doing great! What can I do for you?"))
+        ex("Hey Jav, how are you?", yes("Just chatting.", "chat", "Doing great! What can I do for you?", replies = "\"What can you do?\", \"Tell me a joke\""))
         ex("Java is so verbose, I hate it", no)
         if (phone != null) {
             ex("Jav, what's the battery on my phone?", yes("Wants the phone's battery level. info.get on $phone returns it; I need the result first.", "phone battery",
                 "Checking your phone.", """{"device": "$phone", "action": "info.get", "args": {}}""", then = "continue"))
-            appendLine("""Results: $phone info.get: battery: 81, charging: false → ${yes("The result says 81% and not charging.", "phone battery", "Your phone is at 81 percent.")}""")
+            appendLine("""Results: $phone info.get: battery: 81, charging: false → ${yes("The result says 81% and not charging.", "phone battery", "Your phone is at 81 percent.", replies = "\"Thanks\"")}""")
         }
         usable.firstOrNull { "android-contacts.search" in it.actions }?.let { ph ->
             ex("Jav, what's Ana's number?", yes("Wants Ana's number: search the contacts on ${ph.name} first.", "Ana's number", "Let me check your contacts.",
                 """{"device": "${ph.name}", "action": "android-contacts.search", "args": {"query": "Ana"}}""", then = "continue"))
-            appendLine("""Results: ${ph.name} android-contacts.search: contacts: [{name: Ana Pop, number: 0723 111 222}] → ${yes("One match: Ana Pop, 0723 111 222.", "Ana's number", "Ana Pop's number is 0723 111 222.")}""")
+            appendLine("""Results: ${ph.name} android-contacts.search: contacts: [{name: Ana Pop, number: 0723 111 222}] → ${yes("One match: Ana Pop, 0723 111 222.", "Ana's number", "Ana Pop's number is 0723 111 222.", replies = "\"Call her\", \"Text her\"")}""")
         }
         if (any != null) ex("skip this song on the ${if (any == pc) "PC" else "phone"}, Jav", yes("Wants the next song on $any. media.key next there.", "next song", "",
             """{"device": "$any", "action": "media.key", "args": {"key": "next"}}"""))
@@ -113,7 +115,7 @@ object PromptBuilder {
         // One impossible request, with something no device ever has: shows the way out instead of a substitute action.
         ex("Jav, preheat the oven", yes("Wants the oven on. None of the devices controls an oven, and no other action does that.", "preheat the oven",
             "I can't do that: none of your devices controls the oven.", possible = false))
-        ex("Jav, how far is the moon?", yes("A general question: I know this.", "answer a question", "About 384 thousand kilometres, roughly thirty Earths side by side."))
+        ex("Jav, how far is the moon?", yes("A general question: I know this.", "answer a question", "About 384 thousand kilometres, roughly thirty Earths side by side.", replies = "\"And the sun?\", \"How long to fly there?\""))
         // Recall only from the real conversation: both cases, or a small model repeats the example's answer.
         // No recall examples: a small model repeats their answer. The per-turn "Said earlier…" line carries the facts.
         ex("thanks Jav, that's all", yes("The owner is done.", "end the conversation", "You're welcome!", then = "end"))
@@ -135,7 +137,11 @@ object PromptBuilder {
     }
 
     /** GBNF for [Decision]. Devices and actions are limited to what exists, so a small model can't invent them. */
-    fun grammar(devices: List<DeviceInfo>, forceAddressed: Boolean = false): String {
+    private val REPLIES_RULES = """replies ::= "," ws "\"replies\":" ws ( "[" ws "]" | "[" ws reply ( "," ws reply ){0,5} ws "]" )
+reply ::= "\"" [^"\\\x7F\x00-\x1F]{1,32} "\""
+"""
+
+    fun grammar(devices: List<DeviceInfo>, forceAddressed: Boolean = false, replies: Boolean = false): String {
         val usable = devices.filter { it.connected && it.actions.isNotEmpty() }
         // GBNF literal for the JSON string "s": "\"s\""
         fun lit(s: String) = "\"\\\"" + s.replace("\\", "\\\\\\\\").replace("\"", "\\\\\\\"") + "\\\"\""
@@ -166,9 +172,9 @@ object PromptBuilder {
 root ::= "{" ws "\"addressed\":" ws ${if (forceAddressed) "yes" else "( no | yes )"} ws "}"
 no ::= "false"
 yes ::= "true" "," ws "\"reasoning\":" ws reasoning "," ws "\"intent\":" ws short "," ws ( can | cannot )
-can ::= "\"possible\":" ws "true" "," ws "\"then\":" ws then "," ws "\"say\":" ws string "," ws "\"actions\":" ws actions
-cannot ::= "\"possible\":" ws "false" "," ws "\"then\":" ws final "," ws "\"say\":" ws string "," ws "\"actions\":" ws "[" ws "]"
-final ::= "\"listen\"" | "\"end\""
+can ::= "\"possible\":" ws "true" "," ws "\"then\":" ws then "," ws "\"say\":" ws string "," ws "\"actions\":" ws actions${if (replies) " replies" else ""}
+cannot ::= "\"possible\":" ws "false" "," ws "\"then\":" ws final "," ws "\"say\":" ws string "," ws "\"actions\":" ws "[" ws "]"${if (replies) " replies" else ""}
+${if (replies) REPLIES_RULES else ""}final ::= "\"listen\"" | "\"end\""
 reasoning ::= "\"" ( [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}) ){12,300} "\""
 short ::= "\"" ( [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}) ){0,80} "\""
 then ::= "\"continue\"" | "\"listen\"" | "\"end\""

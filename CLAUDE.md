@@ -245,3 +245,9 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   sentence "started" when the request did). `interrupt` covers thinking and acting only; `interruptSpeaking` (default on)
   lets the owner talk over a finished answer (off = busy until the voice ends, as before). A new request's first words
   send `stop` for an older request's voice first. `IdleLlm.unloadNow()` (never under a running call).
+- **Suggestion pills** (owner; `BrainConfig.suggestions`, default on): `Turn.suggestions` under a finished answer. Links built in
+  code from what ran (filesystem.search files / a created, saved or listed path → `launch.open` on that device, when it has it;
+  web.search sites (outcome `sites`, hidden from the model like `images`) and web.read pages → the link, named by the site's
+  address (owner's pick), one per site), at most 3; then up to 4 replies the model writes as an optional last `"replies"`
+  field (grammar-constrained, 1–32 chars, kept out of the history). Not a separate model call: that would break the
+  conversation cache. 4B on 9 new questions: 2–3 fitting replies, none after a goodbye or a plain command. `runSuggestion`.

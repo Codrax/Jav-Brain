@@ -98,6 +98,9 @@ data class BrainConfig(
     /** Talking over Jav's finished answer while it speaks always works (owner's default); off = [interrupt] covers its
      *  speaking too. */
     val interruptSpeaking: Boolean = true,
+    /** Suggestion pills after an answer (owner): short replies the model writes with its answer, and links to what the
+     *  actions found (files, folders, sites). */
+    val suggestions: Boolean = true,
     /** Home location for weather.get when no place is named ("Bucharest", "Cluj-Napoca, Romania"). Owner's setting. */
     val location: String = "",
 )

@@ -927,3 +927,35 @@ class InputHeatTest {
         assertTrue(usedNow > usedLongAgo, "$usedNow vs $usedLongAgo")
     }
 }
+
+class SuggestionTest {
+    private fun brain(on: Boolean, reply: String) = Supervisor(BrainConfig(speculative = false, suggestions = on), FakeLlm { reply }, { null },
+        StaticKnowledge(Knowledge(personality = "p")), { null }, object : OutputSink { override suspend fun emit(d: OutputDirective) {} },
+        System::currentTimeMillis, { "now" })
+
+    @Test fun repliesBecomePills() = kotlinx.coroutines.runBlocking {
+        val b = brain(true, """{"addressed":true,"reasoning":"a weather question","intent":"chat","possible":true,"then":"listen","say":"Sunny.","actions":[],"replies":["And tomorrow?","Thanks"]}""")
+        b.start(); b.input("Jav, weather?")
+        kotlinx.coroutines.withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") kotlinx.coroutines.delay(10) }
+        assertEquals(listOf("And tomorrow?", "Thanks"), b.turns.value.first().suggestions.map { it.text })
+        assertTrue(b.turns.value.first().suggestions.all { it.kind == "reply" })
+    }
+
+    @Test fun sitesFirstThenReplies() {
+        val b = brain(true, "")
+        val o = ActionOutcome("this Jav", "web.search", true, kotlinx.serialization.json.buildJsonObject {
+            put("sites", kotlinx.serialization.json.JsonArray(listOf("https://en.wikipedia.org/wiki/Cat" to "Cat", "https://www.example.com/a" to "A page", "https://en.wikipedia.org/wiki/Dog" to "Dog")
+                .map { (u, t) -> kotlinx.serialization.json.buildJsonObject { put("url", kotlinx.serialization.json.JsonPrimitive(u)); put("title", kotlinx.serialization.json.JsonPrimitive(t)) } }))
+        })
+        val s = b.suggestionsFor(Decision(addressed = true, replies = listOf("Show more", "show more", "Thanks")), listOf(o))
+        assertEquals(listOf("en.wikipedia.org", "example.com", "Show more", "Thanks"), s.map { it.text })
+        assertEquals("https://en.wikipedia.org/wiki/Cat", s.first().url)
+        assertTrue(b.suggestionsFor(Decision(addressed = true, then = "end", replies = listOf("Bye")), listOf(o)).isEmpty())
+    }
+
+    @Test fun offMeansNoPillsAndNoRepliesInTheGrammar() {
+        assertTrue(brain(false, "").suggestionsFor(Decision(addressed = true, replies = listOf("Thanks")), emptyList()).isEmpty())
+        assertTrue("replies ::=" !in PromptBuilder.grammar(emptyList()))
+        assertTrue("replies ::=" in PromptBuilder.grammar(emptyList(), replies = true))
+    }
+}

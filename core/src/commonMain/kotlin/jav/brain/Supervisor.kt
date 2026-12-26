@@ -664,7 +664,7 @@ class Supervisor(
             var again = d.then == "continue" || failed.isNotEmpty() || unanswered || added.isNotEmpty()
             if (!again && config.interrupt == "add") {
                 // Done, unless the owner goes on: the turn shows as done meanwhile.
-                update(turnId) { it.copy(status = "done", decision = d, outcomes = outcomes, rounds = steps.size, steps = steps.toList()) }
+                update(turnId) { it.copy(status = "done", decision = d, outcomes = outcomes, rounds = steps.size, steps = steps.toList(), suggestions = suggestionsFor(d, outcomes, steps)) }
                 _state.value = "idle"
                 added = awaitAdded()
                 again = added.isNotEmpty()
@@ -679,7 +679,7 @@ class Supervisor(
             update(turnId) { it.copy(status = "step ${n + 1}: thinking", steps = steps.toList()) }
             stepStart = clock()
             val res = Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
-                "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images") }).take(700) else "FAILED: ${r.error}"
+                "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images" - "sites") }).take(700) else "FAILED: ${r.error}"
             }) + (if (added.isEmpty()) "" else "\n" + addedNote(added)) + when {
                 failed.isNotEmpty() -> "\nSomething failed. Try another way if there is one, else tell the owner in one short sentence what didn't work and why."
                 unanswered -> "\nYou haven't told the owner the result yet: answer now, from these results."
@@ -714,7 +714,8 @@ class Supervisor(
             log(LogLevel.INFO, "conversation reset: starting fresh")
         }
         update(turnId) {
-            it.copy(status = "done", decision = d, outcomes = outcomes, rounds = steps.size, steps = steps.toList(), raw = raw, totalMs = clock() - t0)
+            it.copy(status = "done", decision = d, outcomes = outcomes, rounds = steps.size, steps = steps.toList(), raw = raw, totalMs = clock() - t0,
+                suggestions = suggestionsFor(d, outcomes, steps))
                 .let { t -> applyStats(t, totals) }
         }
         _state.value = "idle"
@@ -758,7 +759,7 @@ class Supervisor(
         if (!memory.fit(budget)) log(LogLevel.WARN, "the current exchange alone is near the context limit")
         if (memory.summaryLines != before) log(LogLevel.INFO, "compressed the conversation: ${memory.summaryLines} earlier exchanges summarized")
         // Typed to Jav, or a message from another Jav: always meant for this one.
-        val grammar = PromptBuilder.grammar(devices, forceAddressed = forAddressed)
+        val grammar = PromptBuilder.grammar(devices, forceAddressed = forAddressed, replies = config.suggestions)
         var said = false
         val onText: (String) -> Boolean = { partial ->
             if (earlySay != null && !said) DecisionParser.earlySay(partial)?.let {
@@ -840,13 +841,16 @@ class Supervisor(
                     else kotlinx.coroutines.coroutineScope {
                         // Pictures alongside (owner: a row of images under the answer); the model never sees them.
                         val pics = async { web.images(arg, engine = engine) }
-                        val text = web.searchText(arg, engine)
+                        val (text, hits) = web.searchWithHits(arg, engine)
                         val imgs = pics.await()
                         if (imgs.isNotEmpty()) lastPictures = imgs
                         ActionOutcome(self.name, a.action, true, buildJsonObject {
                             put("results", kotlinx.serialization.json.JsonPrimitive(text))
                             // The model sees how many, not the links: filesystem.download url=pictures saves them.
                             if (imgs.isNotEmpty()) put("pictures", kotlinx.serialization.json.JsonPrimitive("${imgs.size} (save with filesystem.download url=pictures or picture:1..${imgs.size})"))
+                            // The sites' links, for suggestion pills (hidden from the model like the pictures).
+                            if (hits.isNotEmpty()) put("sites", kotlinx.serialization.json.JsonArray(hits.map { h -> buildJsonObject {
+                                put("url", kotlinx.serialization.json.JsonPrimitive(h.url)); put("title", kotlinx.serialization.json.JsonPrimitive(h.title)) } }))
                             if (imgs.isNotEmpty()) put("images", BrainJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(WebSearch.ImageHit.serializer()), imgs))
                         })
                     }
@@ -1292,6 +1296,8 @@ class Supervisor(
     private val COMMAND = Regex("""\b(call|dial|ring|phone|text|message|send|tell|play|pause|resume|stop|skip|next|previous|open|launch|start|close|quit|exit|kill|shut|turn|switch|set|mute|unmute|lock|unlock|volume|louder|quieter|remind|remember|forget|search|find|show|take|install|uninstall|restart|reboot|copy|type|press|hook|connect)\b""", RegexOption.IGNORE_CASE)
     private val YOUR_NAME = Regex("""\b(what'?s|what is|tell me) your name\b|\bwho are you\b|\bwhat are you called\b""", RegexOption.IGNORE_CASE)
     private val MY_NAME = Regex("""\b(my name is|my name's|i'?m called|i am called)\s+([\p{Lu}][\p{L}'-]*(?:\s+[\p{Lu}][\p{L}'-]*)?)""", RegexOption.IGNORE_CASE)
+    /** filesystem actions whose result "path" is worth a pill (what was made, saved or listed). */
+    private val OPENS_PATH = setOf("filesystem.create", "filesystem.download", "filesystem.list", "filesystem.mkdir", "filesystem.move", "filesystem.stat")
     private val OWN_NAME = Regex("""\b(jav|javy|jarvis|jane|janet|janette|jeanette|you ?device|you ?dev+y)\b""", RegexOption.IGNORE_CASE)
     private val NAMES = setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "youdevy", "devvy", "hey", "yo")
     private val AGAIN = Regex("""\b(again|one more time|once more|another one|redo|repeat( that| it)?|same thing|do it)\b""", RegexOption.IGNORE_CASE)
@@ -1362,10 +1368,55 @@ class Supervisor(
 
     private val NOT_ADDRESSED = """{"addressed":false}"""
     /** For the history: without the reasoning (prompt size), the rest as decided. */
+    /**
+     * The pills under a finished answer (owner): links to what the actions found (files and folders: open them on their
+     * device; sites searched or read: open them here), then the model's short replies. None when the owner ended it.
+     */
+    internal fun suggestionsFor(d: Decision, outcomes: List<ActionOutcome>, steps: List<Step> = emptyList()): List<Suggestion> {
+        if (!config.suggestions || d.then == "end") return emptyList()
+        val links = mutableListOf<Suggestion>()
+        val canOpen = { dev: String -> allDevices().any { it.name == dev && "launch.open" in it.actions } }
+        fun str(e: kotlinx.serialization.json.JsonElement?) = (e as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        fun file(dev: String, path: String) {
+            if (path.isBlank() || links.any { it.args?.get("path")?.let(::str) == path }) return
+            links += Suggestion(path.trimEnd('/').substringAfterLast('/').ifBlank { path }.take(32), "action", device = dev, action = "launch.open",
+                args = buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(path)) })
+        }
+        // Named by the site's address (owner: "I like it like that, the url"), one pill per site.
+        fun site(url: String) {
+            val host = Regex("""^https?://(?:www\.|m\.)?([^/:?#]+)""").find(url)?.groupValues?.get(1) ?: return
+            if (links.any { it.kind == "link" && it.text == host }) return
+            links += Suggestion(host, "link", url = url)
+        }
+        for (o in outcomes.filter { it.ok }) {
+            val data = o.data ?: continue
+            when {
+                o.action == "filesystem.search" && canOpen(o.device) -> (data["files"] as? kotlinx.serialization.json.JsonArray)?.take(3)?.forEach { f ->
+                    str((f as? JsonObject)?.get("path"))?.let { file(o.device, it) } }
+                o.action.startsWith("filesystem.") && o.action in OPENS_PATH && canOpen(o.device) -> str(data["path"])?.let { file(o.device, it) }
+                o.action == "web.search" -> (data["sites"] as? kotlinx.serialization.json.JsonArray)?.forEach { e ->
+                    ((e as? JsonObject)?.let { str(it["url"]) } ?: str(e))?.let(::site) }
+            }
+        }
+        // web.read: the page itself (its url is the action's argument).
+        steps.flatMap { it.actions }.filter { it.action == "web.read" }.forEach { a -> str(a.args["url"])?.takeIf { it.startsWith("http") }?.let(::site) }
+        val replies = d.replies.map { it.trim() }.filter { it.isNotEmpty() && it.length <= 40 }.distinctBy { it.lowercase() }.take(4)
+            .map { Suggestion(it, "reply") }
+        return links.take(3) + replies.take(6 - links.take(3).size)
+    }
+
+    /** Runs an "action" suggestion pill (open a found file on its device). */
+    suspend fun runSuggestion(s: Suggestion): ActionOutcome? {
+        val dev = s.device ?: return null; val action = s.action ?: return null
+        log(LogLevel.INFO, "suggestion: $action on $dev")
+        return act(PlannedAction(dev, action, s.args ?: JsonObject(emptyMap())))
+    }
+
     private fun compact(d: Decision): String {
         // Without the "reasoning" key at all: an empty one in the history taught the model to leave it empty.
         val o = BrainJson.encodeToJsonElement(Decision.serializer(), d) as JsonObject
-        return JsonObject(o - "reasoning").toString()
+        // Replies are for the app's pills only: not kept in the history.
+        return JsonObject(o - "reasoning" - "replies").toString()
     }
 
     private fun same(a: String, b: String): Boolean {

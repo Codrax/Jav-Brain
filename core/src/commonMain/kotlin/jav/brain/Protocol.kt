@@ -48,6 +48,22 @@ data class Decision(
     val actions: List<PlannedAction> = emptyList(),
     /** continue (run the actions, read the results, think again) | listen (done, owner may follow up) | end (owner closed) */
     val then: String = "listen",
+    /** Very short things the owner might say next (suggestion pills), when [BrainConfig.suggestions] is on. */
+    val replies: List<String> = emptyList(),
+)
+
+/**
+ * A pill under the answer (owner: "suggestion pills"). kind: "reply" (tapping sends [text] as if typed), "link" (opens
+ * [url] on the device showing it), "action" (runs [action] with [args] on [device] through the brain: open a found file).
+ */
+@Serializable
+data class Suggestion(
+    val text: String,
+    val kind: String = "reply",
+    val url: String? = null,
+    val device: String? = null,
+    val action: String? = null,
+    val args: kotlinx.serialization.json.JsonObject? = null,
 )
 
 /** One think → act step of a turn (the debug UI shows them in a collapsed "Thinking" panel). */
@@ -108,6 +124,8 @@ data class Turn(
     val raw: String = "",
     val error: String? = null,
     val startedAt: Long,
+    /** Pills shown under the finished answer (links first, then replies). */
+    val suggestions: List<Suggestion> = emptyList(),
 )
 
 @Serializable

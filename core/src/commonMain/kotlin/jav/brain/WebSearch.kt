@@ -95,6 +95,14 @@ class WebSearch(private val config: () -> BrainConfig) {
     private class Blocked : IllegalStateException("the search site is refusing automated searches for now")
 
     /** What the model reads: results, or Wikipedia's when DuckDuckGo blocks for a while (said so). */
+    /** [searchText] and the hits it was made from (their links become suggestion pills). */
+    suspend fun searchWithHits(query: String, engine: String? = null): Pair<String, List<Hit>> = try {
+        search(query, engine = engine).let { WebSearch.render(it) to it }
+    } catch (e: Blocked) {
+        if ((engine ?: config().searchEngine) !in setOf("duckduckgo", "")) throw e
+        search(query, engine = "wikipedia").let { "(DuckDuckGo is refusing searches for a minute; Wikipedia instead)\n" + WebSearch.render(it) to it }
+    }
+
     suspend fun searchText(query: String, engine: String? = null): String = try {
         WebSearch.render(search(query, engine = engine))
     } catch (e: Blocked) {
