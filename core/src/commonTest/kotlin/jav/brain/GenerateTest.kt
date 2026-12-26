@@ -423,6 +423,16 @@ class WorkflowsTest {
         assertTrue(Regex("^[0-9a-f-]{36}$").matches((pill.args!!["text"] as JsonPrimitive).content), pill.toString())
         assertTrue(llm.prompts.none { p -> p.messages.any { "\"copy\"" in it.content || "copy:" in it.content } })
         assertTrue(b.turns.value.first().suggestions.none { it.kind == "save" })
+        // Owner's log: "generate me 10 passwords" and the model left the count out.
+        n = 0
+        val llm2 = FakeLlm { if (n++ == 0) """{"addressed": true, "then": "continue", "say": "", "actions": [{"device": "this Jav", "action": "random.generate", "args": {"kind": "password"}}]}"""
+            else """{"addressed": true, "then": "listen", "say": "Here are your 10 passwords.", "actions": []}""" }
+        val b2 = brain(gw, llm2)
+        b2.start(); b2.input("Jav, generate me 10 passwords")
+        withTimeout(5_000) { while (b2.turns.value.firstOrNull()?.status != "done") delay(10) }
+        val all = b2.turns.value.first().suggestions
+        assertEquals(10, (all.single { it.kind == "copy" }.args!!["text"] as JsonPrimitive).content.lines().size)
+        assertTrue(all.any { it.kind == "save" })
     }
 
     @Test fun closestWorkflowName() {

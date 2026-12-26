@@ -117,9 +117,12 @@ class Supervisor(
      * The owner closed Jav mid-request (Javy's overlay): stop the turn being worked on (the model call, actions still
      * running), drop what's queued, and ignore anything more from that session. What already ran stays done.
      */
+    /** Sessions quiet because the owner cancelled them (not the referee): a new wake word opens them again. */
+    private val cancelledSessions = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     fun cancel() {
         val sid = sessionId ?: pending?.sessionId
-        sid?.let { quiet += it }
+        sid?.let { quiet += it; cancelledSessions += it }
         while (inbox.tryReceive().isSuccess) { }
         pending = null
         _live.value = null
@@ -289,6 +292,8 @@ class Supervisor(
     private fun onSession(e: BrainEvent) {
         when (e.event) {
             "wake" -> {
+                // A wake word after a cancel is a new request (owner: "Listening", but every word was ignored).
+                e.sessionId?.let { if (cancelledSessions.remove(it)) quiet -= it }
                 // The wake word while Jav works (Interrupt: on keyword / anytime): the owner interrupts, unless it's Jav
                 // saying its own name. "never": Jav finishes first.
                 val now = clock()
@@ -1173,7 +1178,9 @@ class Supervisor(
     private suspend fun generate(args: JsonObject): ActionOutcome {
         fun arg(k: String) = (args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val kind = arg("kind")
-        val count = Regex("""\d+""").find(arg("count"))?.value?.toIntOrNull() ?: 1
+        // The owner's number when the model left it out (owner's log: "generate me 10 passwords" made one).
+        val said = Regex("""\b(\d{1,4})\s+(?:random\s+|new\s+|strong\s+)*[a-z]+""", RegexOption.IGNORE_CASE).find(heardTextNow)?.groupValues?.get(1)?.toIntOrNull()
+        val count = Regex("""\d+""").find(arg("count"))?.value?.toIntOrNull()?.takeIf { it > 1 || said == null } ?: said?.coerceIn(1, 1000) ?: 1
         val values = try { Generate.generate(kind, count, arg("length"), arg("chars")) }
             catch (e: Generate.GenerateException) { return ActionOutcome(self.name, "random.generate", false, error = e.message) }
         val what = Generate.normalize(kind)
