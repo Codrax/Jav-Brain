@@ -147,6 +147,17 @@ class DestructiveGuardTest {
         assertTrue(run("Jav, delete it all", "filesystem.delete", """{"path": "/home/me/"}""").isEmpty())
     }
 
+    @Test fun severalDeletesBecomeOne() = runBlocking {
+        val gw = Gw()
+        val llm = FakeLlm { p -> if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "PC", "action": "filesystem.delete", "args": {"path": "~/a.txt"}}, {"device": "PC", "action": "filesystem.delete", "args": {"path": "~/b.txt"}}]}""" }
+        val b = Supervisor(BrainConfig(speculative = false), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
+        b.start(); b.input("Jav, delete a.txt and b.txt")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(listOf("""filesystem.delete {"paths":["~/a.txt","~/b.txt"]}"""), gw.calls)
+    }
+
     @Test fun writeAndKillNeedTheirWords() {
         assertEquals(1, run("Jav, replace notes.txt with hello", "filesystem.write", """{"path": "~/notes.txt", "text": "hello"}""").size)
         assertTrue(run("Jav, what's in notes.txt", "filesystem.write", """{"path": "~/notes.txt", "text": ""}""").isEmpty())

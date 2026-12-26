@@ -98,7 +98,7 @@ object ActionHints {
         "process.run" to "command",
         "process.list" to "-> running programs with pids", "process.kill" to "pid: from process.list (to end a program by name: process.end)",
         "filesystem.list" to "path", "filesystem.read" to "path", "filesystem.write" to "path, text: REPLACES the whole file with text (to add a line: filesystem.append; to change part of it: filesystem.read, then write it all back changed)",
-        "filesystem.stat" to "path", "filesystem.mkdir" to "path", "filesystem.delete" to "path, recursive?: true to delete a folder with what's in it. Only when the owner asks to delete / remove that file or folder",
+        "filesystem.stat" to "path", "filesystem.mkdir" to "path", "filesystem.delete" to "path (or paths: a list, for several at once), recursive?: true to delete a folder with what's in it. Only when the owner asks to delete / remove those. The device may ask the owner first",
         "screenshot.take" to "", "screenshot.save" to "take a screenshot and save it -> the file's path",
         "filesystem.move" to "from, to: full paths (~ = home); to may be a folder. Use paths from filesystem.list, never invented ones",
         "filesystem.append" to "path: an existing text file (~ = home), text: what to add at its end, on a new line. For: add / append / write something to / put this in that file. A new file: filesystem.create",
@@ -149,16 +149,13 @@ object ActionHints {
     )
 
     /**
-     * Never offered to the model (owner: "stop hiding so much stuff from the brain"; "process.kill, filesystem.delete and
-     * filesystem.write too": those are visible, guarded by the owner's words in Supervisor.guard): a raw shell (terminal.run
-     * does that, guarded), packages, services, installing, plus plumbing that
+     * Never offered to the model (owner: "stop hiding so much stuff from the brain", "make the rest of the actions visible":
+     * each device decides with Disable / Ask / Enable, and a disabled action isn't announced at all). Only plumbing that
      * isn't for asking (screenshot.take's raw image: screenshot.save / screen.look; the knowledge file itself, already in
      * the prompt; ai.complete, the model offload). Everything that only reads is visible.
      */
     val hidden = setOf(
         "screenshot.take",
-        "process.run", "android-install.apk",
-        "packages.install", "packages.remove", "packages.upgrade", "services.control",
         "knowledge.get", "knowledge.list", "knowledge.set", "ai.complete",
     )
 

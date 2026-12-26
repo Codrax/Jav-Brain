@@ -1297,9 +1297,9 @@ class Supervisor(
             d = d.copy(say = "")
         // The command line only when the owner asks to run a command (a 4B once improvised a shell command for a call), and
         // ending a program only with a word for it.
-        if (heard != null && d.actions.any { it.action == "terminal.run" } && !TERMINAL_WORDS.containsMatchIn(heard)) {
+        if (heard != null && d.actions.any { it.action == "terminal.run" || it.action == "process.run" } && !TERMINAL_WORDS.containsMatchIn(heard)) {
             log(LogLevel.WARN, "blocked terminal.run: \"$heard\" doesn't ask to run a command")
-            val kept = d.actions.filter { it.action != "terminal.run" }
+            val kept = d.actions.filter { it.action != "terminal.run" && it.action != "process.run" }
             d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
                 say = if (kept.isEmpty()) "I'd need you to ask me to run a command for that." else d.say)
         }
@@ -1320,10 +1320,24 @@ class Supervisor(
             d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
                 say = if (kept.isEmpty()) "I'd need you to ask me $why for that." else d.say)
         }
+        // Several deletes on one device: one request with every path (owner: one popup "Delete these 3 files?").
+        d.actions.filter { it.action == "filesystem.delete" }.groupBy { it.device }.filterValues { it.size > 1 }.forEach { (dev, dels) ->
+            val paths = dels.flatMap { del -> (del.args["paths"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+                ?: listOfNotNull((del.args["path"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull) }.distinct()
+            val recursive = dels.any { (it.args["recursive"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull == "true" }
+            val one = PlannedAction(dev, "filesystem.delete", buildJsonObject {
+                put("paths", kotlinx.serialization.json.JsonArray(paths.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                if (recursive) put("recursive", kotlinx.serialization.json.JsonPrimitive(true))
+            })
+            d = d.copy(actions = d.actions.filter { it !in dels } + one)
+        }
         // Never the whole home folder, a top-level folder or the root, whatever was said.
         d.actions.filter { it.action == "filesystem.delete" }.forEach { del ->
-            val p = (del.args["path"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.trimEnd('/').orEmpty()
-            if (p.isEmpty() || p == "~" || p == "/" || p == "." || p == ".." || Regex("""^/[^/]+$|^/home/[^/]+$|^~/\.\.?$|^[A-Za-z]:\\?$""").matches(p)) {
+            val all = (del.args["paths"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+                ?: listOf((del.args["path"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty())
+            if (all.isEmpty() || all.any { raw -> val p = raw.trim().trimEnd('/')
+                p.isEmpty() || p == "~" || p == "/" || p == "." || p == ".." || Regex("""^/[^/]+$|^/home/[^/]+$|^~/\.\.?$|^[A-Za-z]:\\?$""").matches(p) }) {
+                val p = all.joinToString()
                 log(LogLevel.WARN, "blocked filesystem.delete of \"$p\"")
                 val kept = d.actions.filter { it !== del }
                 d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,

@@ -173,7 +173,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   and reloads it on the next request; the VPU has the same (`IdleSpeechToText`). Javy: Settings → Free memory when idle.
 - Never rebuild `:app-desktop:jar` / jvmJar / buildNative while the owner's PC Javy runs: it loads
   `core/build/libs/core-jvm.jar` and `app-desktop/build/native/libjavllama.so` from here (a rebuild broke it once).
-  Build into a scratch folder instead. `:core:compileKotlinJvm` and Android builds are fine; `:core:jvmTest` is NOT
+  Build into a scratch folder instead. Not even `:core:compileKotlinJvm` (it rewrote the class files under the owner's Javy:
+  NoClassDefFoundError `Supervisor$cancel$2` on a tap, 2026-12-26); Android builds are fine; `:core:jvmTest` is NOT
   (it rewrote core-jvm.jar under a running Javy on 2026-12-26), nor is Jav-DCM's `:core:jvmTest` (Javy loads its jar too).
 - **No model / Proxy Offload** (owner): `model.kind` "none" → Jav says "No model selected…" once per conversation, loads
   nothing. `model.offload`: "none" | "on" (Enabled: every model call goes to another Jav's `ai.complete` through the proxy;
@@ -259,7 +260,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   never fit its output). "5-10" is a range, not 5 and −10.
 - `filesystem.append {path, text}` (owner: "I asked it to add something to the file"): a line at the end of an existing text
   file inside home (DCM). Changing or removing lines in a file isn't possible yet (filesystem.read / write stay hidden).
-- **Hidden actions** (owner: "stop hiding so much stuff from the brain"): everything that reads is visible (window.list with a
+- **Permissions** (owner: Disable / Ask / Enable, "they will not be visible if not toggled"): every device action is visible
+  unless its device disables it (DCM `levels`, a disabled action isn't announced). Hidden only: screenshot.take (raw image),
+  the knowledge file, ai.complete. Several filesystem.delete on one device become one `{paths: […]}` (one confirm popup).
+- **Hidden actions, before the levels** (owner: "stop hiding so much stuff from the brain"): everything that reads is visible (window.list with a
   compact visible / not-visible summary, process.list, launch.list, services.list, filesystem.read, ai.ask / ai.info), and
   process.kill, filesystem.delete, filesystem.write too, each only on the owner's words for it (END / DELETE / WRITE_WORDS);
   never deleting home, a top-level folder or the root. Still hidden: process.run, packages, services.control, installing
