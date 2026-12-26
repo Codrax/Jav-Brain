@@ -28,6 +28,60 @@ class WebSearch(private val config: () -> BrainConfig) {
 
     data class Hit(val title: String, val snippet: String, val url: String)
 
+    /** A picture found for a search: [thumb] for the row of circles, [full] to open, [page] where it's from. */
+    @kotlinx.serialization.Serializable
+    data class ImageHit(val title: String, val thumb: String, val full: String, val page: String = "")
+
+    /**
+     * Pictures for a search (owner: a row of images under the answer). DuckDuckGo's image search when it's the engine
+     * (it refuses quickly, like its web search), SearXNG's images category, else / on refusal Wikipedia's page images.
+     * Never throws: no pictures is fine.
+     */
+    suspend fun images(query: String, limit: Int = 8): List<ImageHit> {
+        val c = config()
+        val q = query.trim().encodeURLParameter()
+        suspend fun wiki(): List<ImageHit> {
+            val o = BrainJson.parseToJsonElement(get("https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=${limit + 4}" +
+                "&gsrsearch=$q&prop=pageimages&piprop=thumbnail%7Coriginal&pithumbsize=320&format=json")) as JsonObject
+            val pages = ((o["query"] as? JsonObject)?.get("pages") as? JsonObject).orEmpty().values.map { it as JsonObject }
+                .sortedBy { it["index"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 99 }
+            return pages.mapNotNull { p ->
+                val t = p["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val th = (p["thumbnail"] as? JsonObject)?.get("source")?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val full = (p["original"] as? JsonObject)?.get("source")?.jsonPrimitive?.contentOrNull ?: th
+                ImageHit(t, th, full, "https://en.wikipedia.org/wiki/" + t.replace(' ', '_'))
+            }
+        }
+        return runCatching {
+            when (c.searchEngine) {
+                "off", "custom" -> emptyList()
+                "wikipedia" -> wiki()
+                "searxng" -> {
+                    val base = c.searchUrl.trim().trimEnd('/')
+                    val o = BrainJson.parseToJsonElement(get("$base/search?format=json&categories=images&q=$q")) as JsonObject
+                    (o["results"] as? JsonArray).orEmpty().map { it as JsonObject }.mapNotNull {
+                        val full = it["img_src"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        ImageHit(it["title"]?.jsonPrimitive?.contentOrNull ?: "", it["thumbnail_src"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: full,
+                            full, it["url"]?.jsonPrimitive?.contentOrNull ?: "")
+                    }
+                }
+                else -> runCatching {
+                    val vqd = Regex("""vqd=["']?([0-9-]+)""").find(get("https://duckduckgo.com/?q=$q&iax=images&ia=images"))?.groupValues?.get(1)
+                        ?: error("no token")
+                    val r = http.get("https://duckduckgo.com/i.js?l=us-en&o=json&q=$q&vqd=$vqd&f=,,,,,&p=1") {
+                        header("User-Agent", agent); header("Referer", "https://duckduckgo.com/"); header("Accept", "application/json")
+                    }
+                    val o = BrainJson.parseToJsonElement(r.bodyAsText()) as JsonObject
+                    (o["results"] as? JsonArray).orEmpty().map { it as JsonObject }.mapNotNull {
+                        val full = it["image"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        ImageHit(it["title"]?.jsonPrimitive?.contentOrNull ?: "", it["thumbnail"]?.jsonPrimitive?.contentOrNull ?: full,
+                            full, it["url"]?.jsonPrimitive?.contentOrNull ?: "")
+                    }.ifEmpty { error("none") }
+                }.getOrElse { wiki() }
+            }
+        }.getOrDefault(emptyList()).filter { it.thumb.startsWith("http") }.distinctBy { it.thumb }.take(limit)
+    }
+
     private suspend fun get(url: String): String {
         // Wikimedia wants a client that names itself (a browser name from a non-browser gets 429).
         val ua = if ("wikipedia.org" in url) "Jav/0.1 (local voice assistant)" else agent

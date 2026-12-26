@@ -11,6 +11,7 @@ class WebSearchLiveTest {
             for (engine in listOf("duckduckgo", "wikipedia")) {
                 val w = WebSearch { BrainConfig(searchEngine = engine) }
                 println("== $engine\n" + runCatching { w.searchText("how tall the Eiffel Tower is") }.fold({ it }, { "FAILED: $it" }))
+                w.images("Eiffel Tower").forEach { println("  image: ${it.title} | ${it.thumb.take(80)}") }
             }
         }
     }

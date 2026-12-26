@@ -402,7 +402,7 @@ class Supervisor(
             update(turnId) { it.copy(status = "step ${n + 1}: thinking", steps = steps.toList()) }
             stepStart = clock()
             val res = Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
-                "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data).take(700) else "FAILED: ${r.error}"
+                "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images") }).take(700) else "FAILED: ${r.error}"
             }) + when {
                 failed.isNotEmpty() -> "\nSomething failed. Try another way if there is one, else tell the owner in one short sentence what didn't work and why."
                 unanswered -> "\nYou haven't told the owner the result yet: answer now, from these results."
@@ -547,8 +547,17 @@ class Supervisor(
                 val arg = (a.args[if (a.action == "web.search") "query" else "url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
                 log(LogLevel.INFO, "${a.action}: $arg")
                 return try {
-                    val text = if (a.action == "web.search") web.searchText(arg) else web.read(arg)
-                    ActionOutcome(self.name, a.action, true, buildJsonObject { put(if (a.action == "web.search") "results" else "text", kotlinx.serialization.json.JsonPrimitive(text)) })
+                    if (a.action == "web.read") ActionOutcome(self.name, a.action, true, buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive(web.read(arg))) })
+                    else kotlinx.coroutines.coroutineScope {
+                        // Pictures alongside (owner: a row of images under the answer); the model never sees them.
+                        val pics = async { web.images(arg) }
+                        val text = web.searchText(arg)
+                        val imgs = pics.await()
+                        ActionOutcome(self.name, a.action, true, buildJsonObject {
+                            put("results", kotlinx.serialization.json.JsonPrimitive(text))
+                            if (imgs.isNotEmpty()) put("images", BrainJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(WebSearch.ImageHit.serializer()), imgs))
+                        })
+                    }
                 } catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
             }
             if (a.action == "screen.look") return look(a.args)
