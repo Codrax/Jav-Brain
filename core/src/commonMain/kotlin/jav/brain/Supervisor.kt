@@ -170,7 +170,17 @@ class Supervisor(
             for (u in inbox) {
                 // Each turn in its own job, so the owner can cancel it ([cancel]) without stopping the loop.
                 val job = scope.launch {
-                    runCatching { handle(u) }.onFailure { if (it !is CancellationException) log(LogLevel.ERROR, "turn failed: ${it.message}") }
+                    // A request never hangs (owner: "Jav PC is stuck doing something" for minutes): 3 minutes at most.
+                    val ok = kotlinx.coroutines.withTimeoutOrNull(TURN_LIMIT_MS) {
+                        runCatching { handle(u) }.onFailure { if (it !is CancellationException) log(LogLevel.ERROR, "turn failed: ${it.message}") }
+                    }
+                    if (ok == null) {
+                        log(LogLevel.ERROR, "request took over ${TURN_LIMIT_MS / 1000} s: stopped")
+                        _turns.value.firstOrNull()?.takeIf { !it.status.let { s -> s == "done" || s == "error" || s == "not for me" || s.startsWith("dropped") } }
+                            ?.let { t -> update(t.id) { it.copy(status = "error", error = "took too long") } }
+                        _state.value = "idle"
+                        say(u.sessionId, "Sorry, that took too long. I stopped it.")
+                    }
                 }
                 current = job
                 job.join()
@@ -579,7 +589,11 @@ class Supervisor(
         val g = gateway() ?: return ActionOutcome(a.device, a.action, false, error = "no proxy configured")
         val dev = _devices.value.firstOrNull { it.name.equals(a.device, true) } ?: _devices.value.firstOrNull { it.uuid == a.device }
             ?: return ActionOutcome(a.device, a.action, false, error = "unknown device").also { log(LogLevel.WARN, "unknown device ${a.device}") }
-        val r = try { g.control(dev.uuid, a.action, a.args) } catch (e: Exception) {
+        // One action never holds the request for more than a minute (a device or the proxy that never answers).
+        val r = try {
+            kotlinx.coroutines.withTimeoutOrNull(ACTION_LIMIT_MS) { g.control(dev.uuid, a.action, a.args) }
+                ?: ActionOutcome(dev.name, a.action, false, error = "${dev.name} didn't answer within ${ACTION_LIMIT_MS / 1000} s")
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             ActionOutcome(dev.name, a.action, false, error = e.message)
         }.copy(device = dev.name)
         log(if (r.ok) LogLevel.INFO else LogLevel.WARN, "${dev.name}: ${a.action}(${a.args}) → ${if (r.ok) "ok" else r.error}")
@@ -835,6 +849,8 @@ class Supervisor(
         .replace(Regex("""\s+"""), " ").trim().trim('.', '?', '!', ',', ' ')
     private val MUTE_SELF = Regex("""\b(mute|unmute|quiet|shut up|silence|hush|stop listening|don'?t listen|stop hearing|go to sleep|leave me alone|be still)\b""", RegexOption.IGNORE_CASE)
     private val MEDIA_WORD = Regex("""\b(pause|stop|resume|unpause|play)\b""", RegexOption.IGNORE_CASE)
+    private val TURN_LIMIT_MS = 180_000L
+    private val ACTION_LIMIT_MS = 60_000L
     private val SCREENSHOT_WORDS = Regex("""\b(screen\s*shot|screen\s*cap(ture)?|capture|snap(shot)?|print\s*screen|grab (the|my) screen)s?\b""", RegexOption.IGNORE_CASE)
     private val SETTINGS_WORDS = Regex("""\b(settings?|preferences|options|config(uration)?|setup)\b""", RegexOption.IGNORE_CASE)
     /** "close yourself", "quit Javy", "Jav, shut down", "Jav, quit." */
