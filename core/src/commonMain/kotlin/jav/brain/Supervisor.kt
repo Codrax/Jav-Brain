@@ -229,7 +229,11 @@ class Supervisor(
                 }
                 currentU = u
                 current = job
+                val span = longArrayOf(clock(), Long.MAX_VALUE)
+                synchronized(busySpans) { busySpans.addLast(span); while (busySpans.size > 20) busySpans.removeFirst() }
                 job.join()
+                // Busy until its voice is done too (onSpoke moves this to the real end).
+                synchronized(busySpans) { span[1] = maxOf(clock(), sayingUntil) }
                 current = null
                 currentU = null
                 u.answer?.let { a ->
@@ -255,8 +259,9 @@ class Supervisor(
     fun onEvent(e: BrainEvent) {
         when (e.type) {
             "live" -> {
-                if (e.sessionId !in quiet) bargeIn(e.text)
-                if (!isEcho(e.audioStart, e.audioEnd) && e.sessionId !in quiet) _live.value = e
+                if (e.sessionId in quiet || !mayHear(e.audioStart, e.audioEnd)) return
+                if (config.interrupt == "anytime") bargeIn(e.text)
+                if (!isEcho(e.audioStart, e.audioEnd) && !echoText(e.text.orEmpty(), partial = true)) _live.value = e
             }
             "session" -> onSession(e)
             "transcript" -> onTranscript(e)
@@ -271,8 +276,25 @@ class Supervisor(
     private fun onSession(e: BrainEvent) {
         when (e.event) {
             "wake" -> {
-                // The wake word while Jav talks: the owner talks over it (unless Jav said its own name).
-                if (talkingNow() && !OWN_NAME.containsMatchIn(nowSaying)) stopTalking("wake word")
+                // The wake word while Jav works (Interrupt: on keyword / anytime): the owner interrupts, unless it's Jav
+                // saying its own name. "never": Jav finishes first.
+                val now = clock()
+                val ownName = talkingNow() && OWN_NAME.containsMatchIn(nowSaying)
+                if (busySince(now) != null && config.interrupt != "never" && !ownName) {
+                    synchronized(interrupts) { interrupts.addLast(now); while (interrupts.size > 10) interrupts.removeFirst() }
+                    if (talkingNow()) stopTalking("wake word")
+                    // A request already answered or acted on gives way to the new one (what ran stays done); one not yet
+                    // answered is joined with the new words (submitTranscript).
+                    val cu = currentU
+                    if (cu != null && cu.committed) {
+                        current?.cancel()
+                        _turns.value.firstOrNull { it.id == cu.turnId }?.let { t ->
+                            if (t.status != "done" && t.status != "error" && t.status != "not for me" && !t.status.startsWith("dropped"))
+                                update(t.id) { it.copy(status = "dropped (interrupted)") }
+                        }
+                        log(LogLevel.INFO, "interrupted by the wake word")
+                    }
+                }
                 if (clock() - lastActivity > config.conversationGapMs && !memory.isEmpty()) {
                     memory.clear(); log(LogLevel.DEBUG, "new conversation")
                 }
@@ -285,7 +307,8 @@ class Supervisor(
             "speech_end" -> {
                 val l = _live.value
                 val busy = currentU?.let { it.voice && !it.committed && it.sessionId == e.sessionId && current?.isActive == true } == true
-                if (config.speculative && l != null && l.sessionId == e.sessionId && !l.text.isNullOrBlank() && pending == null && !busy && e.sessionId !in closed) {
+                if (config.speculative && l != null && l.sessionId == e.sessionId && !l.text.isNullOrBlank() && pending == null && !busy && e.sessionId !in closed
+                    && mayHear(l.audioStart, l.audioEnd) && !echoText(l.text.orEmpty())) {
                     val u = Utterance(e.sessionId, l.text.trim(), "live", l.audioStart, l.audioEnd, l.deviceId.ifBlank { e.deviceId })
                     pending = u
                     inbox.trySend(u)
@@ -338,7 +361,14 @@ class Supervisor(
     private fun onTranscript(e: BrainEvent) {
         val text = e.text?.trim().orEmpty()
         if (_live.value?.sessionId == e.sessionId) _live.value = null
-        if (isEcho(e.audioStart, e.audioEnd) || echoText(text)) { log(LogLevel.DEBUG, "ignored own voice: \"$text\""); pending?.takeIf { it.sessionId == e.sessionId }?.let { pending = null; it.final.complete(null) }; return }
+        // Own voice, or words that may not interrupt Jav now: the speculative turn on them is dropped too (an empty
+        // final), not answered from the live text (owner: "Opening water fox" heard back opened Waterfox again).
+        val ownVoice = isEcho(e.audioStart, e.audioEnd) || echoText(text)
+        if (ownVoice || !mayHear(e.audioStart, e.audioEnd)) {
+            log(LogLevel.DEBUG, if (ownVoice) "ignored own voice: \"$text\"" else "ignored while Jav works (interrupt: ${config.interrupt}): \"$text\"")
+            pending?.takeIf { it.sessionId == e.sessionId }?.let { pending = null; it.final.complete("") }
+            return
+        }
         val p = pending
         if (p != null && p.sessionId == e.sessionId) {
             pending = null
@@ -354,11 +384,12 @@ class Supervisor(
     private val saidRecently = ArrayDeque<Pair<Long, String>>()
 
     /** Most of [text]'s words are in what Jav said in the last 45 s: its own voice heard through the speaker. */
-    private fun echoText(text: String): Boolean {
+    private fun echoText(text: String, partial: Boolean = false): Boolean {
         val words = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
         val heard = words.filter { it.length >= 3 }
         val now = clock()
         if (heard.size < 3) {
+            if (partial) return false   // live text grows: judged once there are enough words
             // Short: its own only if Jav said exactly these words in the last 15 s (owner: "You're welcome." heard back
             // and answered "You're welcome!"). "yes", "stop it" otherwise stay the owner's.
             if (words.isEmpty()) return false
@@ -369,12 +400,41 @@ class Supervisor(
                 }
             }
         }
-        val said = synchronized(saidRecently) {
+        val saidWords = synchronized(saidRecently) {
             while (saidRecently.isNotEmpty() && now - saidRecently.first().first > 45_000) saidRecently.removeFirst()
-            saidRecently.flatMap { it.second.lowercase().split(Regex("[^\\p{L}\\p{N}]+")) }.filter { it.length >= 3 }.toSet()
+            saidRecently.map { it.second.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { w -> w.isNotEmpty() } }
         }
-        if (said.isEmpty()) return false
-        return heard.count { it in said }.toDouble() / heard.size >= 0.6
+        if (saidWords.isEmpty()) return false
+        val said = saidWords.flatten().filter { it.length >= 3 }.toSet()
+        // Written together, heard apart (or the other way): "WaterFox" said, "water fox" heard.
+        val joined = saidWords.joinToString(" ") { it.joinToString("") }
+        return heard.count { it in said || joined.contains(it) }.toDouble() / heard.size >= 0.6
+    }
+
+    // ---- interrupting Jav while it works (BrainConfig.interrupt)
+    /** When Jav worked on a request: [start, end] epoch ms, end = MAX while it still runs; speaking extends it. */
+    private val busySpans = ArrayDeque<LongArray>()
+    /** Wake words heard while Jav worked (not its own name): from each one on, the owner's words count. */
+    private val interrupts = ArrayDeque<Long>()
+
+    /** The start of Jav's work at [t] (a request or its voice), or null when it was free. */
+    private fun busySince(t: Long): Long? {
+        synchronized(busySpans) { busySpans.lastOrNull { t >= it[0] && t <= it[1] }?.let { return it[0] } }
+        return synchronized(speaking) { speaking.lastOrNull { t >= it[0] && t <= it[1] + 300 }?.get(0) }
+            ?: if (talkingNow() && t >= clock() - 1_000) clock() - 1 else null
+    }
+
+    /** May words said from [a0] to [a1] reach Jav (and show as live text)? Judged at their middle. */
+    private fun mayHear(a0: Long?, a1: Long?): Boolean {
+        val end = a1 ?: clock(); val start = a0 ?: end
+        val since = busySince((start + end) / 2) ?: return true
+        // Started right as Jav began: the owner paused mid-sentence and goes on (joined with the request).
+        if (start - since < 2_500) return true
+        return when (config.interrupt) {
+            "anytime" -> true
+            "never" -> false
+            else -> synchronized(interrupts) { interrupts.any { it >= since && it <= end + 1_000 } }
+        }
     }
 
     // ---- barge-in (owner: when I start talking it should stop the voice output)
@@ -402,6 +462,7 @@ class Supervisor(
     /** Called by the output when Jav spoke from [start] to [end]: audio overlapping that is its own voice. */
     fun onSpoke(start: Long, end: Long) {
         if (lastSpokeAt <= start) sayingUntil = minOf(sayingUntil, end + 500)   // nothing newer queued: it's over
+        synchronized(busySpans) { busySpans.lastOrNull()?.let { if (it[1] != Long.MAX_VALUE && it[1] < end + 300 && start <= it[1] + 2_000) it[1] = end + 300 } }
         synchronized(speaking) { speaking.addLast(longArrayOf(start, end)); while (speaking.size > 20) speaking.removeFirst() }
     }
 

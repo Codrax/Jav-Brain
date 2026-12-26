@@ -88,6 +88,12 @@ data class BrainConfig(
     val searchUrl: String = "",
     /** Free the language model after this many idle minutes (reloaded on the next request). 0 = keep it loaded. */
     val unloadAfterMin: Int = 0,
+    /**
+     * Talking while Jav works (thinks, acts or speaks): "keyword" = only after the wake word (owner's default),
+     * "anytime" = any words stop the voice and join the request, "never" = Jav finishes first. Words that may not
+     * interrupt are ignored and never shown as live text.
+     */
+    val interrupt: String = "keyword",
 )
 
 /**
