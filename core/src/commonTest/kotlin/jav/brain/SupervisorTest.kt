@@ -38,8 +38,8 @@ private class FakeOutput : OutputSink {
 }
 
 class SupervisorTest {
-    private fun brain(llm: Llm, gw: FakeGateway = FakeGateway(), out: FakeOutput = FakeOutput()) =
-        Supervisor(BrainConfig(), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
+    private fun brain(llm: Llm, gw: FakeGateway = FakeGateway(), out: FakeOutput = FakeOutput(), config: BrainConfig = BrainConfig()) =
+        Supervisor(config, llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
             .also { it.start() }
 
     private suspend fun Supervisor.waitIdle(turns: Int) = withTimeout(5_000) {
@@ -93,6 +93,22 @@ class SupervisorTest {
         b.waitIdle(1)
         assertEquals(listOf("Hi!"), out.said)
         assertEquals(1, llm.prompts.size, "same words: no second model call")
+    }
+
+    // Owner's bug: with Interrupt "Add information" the confirming transcript was taken as added words and every request
+    // was dropped as "empty transcript".
+    @Test fun speculativeConfirmedWithAddInformation() = runBlocking {
+        val out = FakeOutput()
+        val llm = FakeLlm { """{"addressed": true, "say": "Hi!", "actions": [], "then": "listen"}""" }
+        val b = brain(llm, out = out, config = BrainConfig(interrupt = "add"))
+        b.onEvent(BrainEvent("session", "s1", event = "wake"))
+        b.onEvent(BrainEvent("live", "s1", text = "Hey Jav, hello there"))
+        b.onEvent(BrainEvent("session", "s1", event = "speech_end"))
+        delay(100)
+        b.onEvent(BrainEvent("transcript", "s1", text = "Hey Jav, hello there."))
+        withTimeout(8_000) { while (b.turns.value.firstOrNull()?.status?.let { it == "done" || it.startsWith("dropped") } != true) delay(10) }
+        assertEquals("done", b.turns.value.first().status)
+        assertEquals(listOf("Hi!"), out.said)
     }
 
     @Test fun speculativeReplacedWhenTranscriptDiffers() = runBlocking {

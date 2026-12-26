@@ -387,8 +387,10 @@ class Supervisor(
         val ownVoice = isEcho(e.audioStart, e.audioEnd) || echoText(text)
         // Interrupt "add" (owner: "Add information"): words said while Jav works don't stop it; they go to the request
         // as more information, and the model decides whether they matter or were background talk.
-        if (!ownVoice && config.interrupt == "add" && text.isNotBlank() && e.sessionId !in quiet && e.sessionId !in closed && current?.isActive == true) {
-            pending?.takeIf { it.sessionId == e.sessionId }?.let { pending = null; it.final.complete("") }
+        // Not the final transcript a speculative start is waiting for: that's this request itself, it confirms it below
+        // (owner: every request was dropped as "empty transcript" with "Add information" on).
+        val confirms = pending?.sessionId == e.sessionId
+        if (!ownVoice && !confirms && config.interrupt == "add" && text.isNotBlank() && e.sessionId !in quiet && e.sessionId !in closed && current?.isActive == true) {
             synchronized(addedInfo) { addedInfo += text }
             log(LogLevel.INFO, "more information for the request: \"$text\"")
             return
