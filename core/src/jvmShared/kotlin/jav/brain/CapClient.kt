@@ -44,7 +44,7 @@ class CapClient(
     private val http = HttpClient(CIO) {
         install(HttpTimeout) { requestTimeoutMillis = 65_000; connectTimeoutMillis = 3_000 }
         expectSuccess = false
-        engine { https { trustManager = PinningTrustManager(fingerprint, onFirstUse, askTrust) } }
+        engine { https { trustManager = PinningTrustManager(fingerprint, onFirstUse, askTrust, runCatching { java.net.URI(url).host }.getOrNull().orEmpty()) } }
     }
     @Volatile private var token: String? = null
     @Volatile private var tokenExpires = 0L
@@ -167,10 +167,14 @@ private class PinningTrustManager(
     pin: String,
     private val onFirstUse: (String) -> Unit,
     private val ask: ((String, String) -> Unit)?,
+    private val host: String = "",
 ) : X509TrustManager {
     @Volatile private var want = pin.uppercase().replace(" ", "")
     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
     override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String?) {
+        // A certificate a real authority issued for this host name (the proxy behind nginx with Let's Encrypt, owner):
+        // trusted without a pin, so the ~60-day renewals don't bring the warning back. Self-signed ones stay pinned.
+        if (host.isNotEmpty() && caValid(chain, authType, host)) return
         val got = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded).joinToString(":") { "%02X".format(it) }
         if (want.isEmpty()) {
             if (ask != null) { ask(got, ""); throw java.security.cert.CertificateException("proxy certificate $got isn't trusted yet: confirm it in the app") }
@@ -179,6 +183,25 @@ private class PinningTrustManager(
         if (got != want) { ask?.invoke(got, want); throw java.security.cert.CertificateException("proxy certificate $got doesn't match the pinned $want") }
     }
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+}
+
+private val systemTrust: X509TrustManager? by lazy {
+    runCatching {
+        val f = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm())
+        f.init(null as java.security.KeyStore?)
+        f.trustManagers.filterIsInstance<X509TrustManager>().first()
+    }.getOrNull()
+}
+
+/** [chain] verifies against the system's certificate authorities and names [host] (DNS name, `*.` one level). */
+internal fun caValid(chain: Array<out X509Certificate>, authType: String?, host: String): Boolean {
+    if (host.isEmpty() || host.first().isDigit() || ':' in host) return false   // IP addresses: always pinned
+    val tm = systemTrust ?: return false
+    if (runCatching { tm.checkServerTrusted(chain, authType ?: "ECDHE_RSA") }.isFailure) return false
+    val h = host.lowercase().trimEnd('.')
+    val names = runCatching { chain[0].subjectAlternativeNames }.getOrNull().orEmpty()
+        .filter { it.size >= 2 && it[0] == 2 }.map { (it[1] as String).lowercase().trimEnd('.') }
+    return names.any { n -> n == h || (n.startsWith("*.") && h.endsWith(n.drop(1)) && '.' !in h.dropLast(n.length - 1)) }
 }
 
 /** Knowledge from the proxy, checked by hash on every prompt; the last good copy is kept (and persisted by [save]). */
