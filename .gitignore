@@ -15,3 +15,17 @@ brain-knowledge.json
 brain-knowledge-digest.json
 models/**/*.part
 models/**/custom-models.json
+
+# Logs and temp data (never committed)
+*.log
+hs_err_pid*.log
+replay_pid*.log
+*.part
+*.tmp
+*.temp
+*.swp
+*~
+tmp/
+temp/
+.cache/
+cache/
