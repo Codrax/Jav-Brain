@@ -25,7 +25,7 @@ class IdleLlm(private val open: () -> Llm, @Volatile var idleMs: Long, private v
                 delay(15_000)
                 val l = inner ?: continue
                 if (idleMs > 0 && clock() - lastUse > idleMs) lock.withLock {
-                    if (inner === l && clock() - lastUse > idleMs) { inner = null; l.close() }
+                    if (inner === l && inUse == 0 && clock() - lastUse > idleMs) { inner = null; l.close() }
                 }
             }
         }
@@ -42,13 +42,25 @@ class IdleLlm(private val open: () -> Llm, @Volatile var idleMs: Long, private v
     override val ready get() = inner?.ready ?: true
     override val canSee get() = inner?.canSee ?: false
 
-    override suspend fun warm(system: String) = get().warm(system)
-    override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean): LlmResult {
-        val r = get().complete(prompt, grammar, maxTokens, temperature, onText)
-        lastUse = clock()
-        return r
+    /** Calls running on the model right now: it's never freed under them. */
+    private var inUse = 0
+
+    private suspend fun <T> using(block: suspend (Llm) -> T): T {
+        val l = lock.withLock { lastUse = clock(); (inner ?: open().also { inner = it; lastName = it.name }).also { inUse++ } }
+        try { return block(l) } finally { lock.withLock { inUse--; lastUse = clock() } }
     }
-    override suspend fun see(image: ByteArray, question: String): String = get().see(image, question).also { lastUse = clock() }
+
+    override suspend fun warm(system: String) = using { it.warm(system) }
+    override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean): LlmResult =
+        using { it.complete(prompt, grammar, maxTokens, temperature, onText) }
+    override suspend fun see(image: ByteArray, question: String): String = using { it.see(image, question) }
+
+    /** Frees the model now (owner: "unload now"); the next request loads it again. False while it's working. */
+    suspend fun unloadNow(): Boolean = lock.withLock {
+        if (inUse > 0) return@withLock false
+        inner?.close(); inner = null
+        true
+    }
 
     /** Loads now (startup), so the first request doesn't wait. */
     suspend fun load() { get() }

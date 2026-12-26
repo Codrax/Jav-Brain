@@ -238,3 +238,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   uses that engine for that search (`WebSearch.namedEngine`). Wake referee: + up to 1.5 for the device used last (mouse,
   keyboard, touch), fading over ~2 min (`lastInput` from the host: PC = ext_idle_notifier_v1 Wayland client, phone =
   Shizuku `dumpsys power` lastUserActivityTime, else screen on and unlocked).
+- **Interrupt fix** (owner: "Never" still got interrupted, and it said the old answer while doing the new one): the 2.5 s
+  "pause mid-sentence" grace only holds while the request hasn't answered or acted (VPU segments are back to back, so a new
+  sentence "started" when the request did). `interrupt` covers thinking and acting only; `interruptSpeaking` (default on)
+  lets the owner talk over a finished answer (off = busy until the voice ends, as before). A new request's first words
+  send `stop` for an older request's voice first. `IdleLlm.unloadNow()` (never under a running call).

@@ -173,6 +173,7 @@ class SessionEndTest {
         withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
         delay(200)
         assertEquals(0, s.ended, "a normal answer keeps listening")
+        System.currentTimeMillis().let { b.onSpoke(it, it) }; delay(700)   // the voice is done, a short pause
         b.onEvent(BrainEvent("transcript", "x", text = "Thanks Jav, that's all."))
         withTimeout(5_000) { while (b.turns.value.size < 2 || b.turns.value.first().status != "done") delay(10) }
         withTimeout(2_000) { while (s.ended == 0) delay(10) }
@@ -435,6 +436,7 @@ class ForgetGuardTest {
         withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
         assertTrue(calls.isEmpty(), "blocked")
         assertTrue(b.turns.value.first().outcomes.any { it.action == "conversation.reset" }, "meant the chat: reset instead")
+        System.currentTimeMillis().let { b.onSpoke(it, it) }; delay(700)   // the voice is done, a short pause
         b.onEvent(BrainEvent("transcript", "s", text = "Jav, forget that my cat is called Star."))
         withTimeout(5_000) { while (b.turns.value.size < 2 || b.turns.value.first().status != "done") delay(10) }
         assertEquals(1, calls.size, "explicit: allowed")
@@ -462,6 +464,7 @@ class QuitGuardTest {
         b.start()
         suspend fun say(text: String) {
             val n = b.turns.value.size
+            System.currentTimeMillis().let { b.onSpoke(it, it) }; delay(700)   // the voice is done, a short pause
             b.onEvent(BrainEvent("transcript", "s", text = text))
             withTimeout(5_000) { while (b.turns.value.size <= n || b.turns.value.first().status != "done") delay(10) }
         }
@@ -523,6 +526,7 @@ class RepeatTest {
         b.start()
         suspend fun say(text: String) {
             val n = b.turns.value.size
+            System.currentTimeMillis().let { b.onSpoke(it, it) }; delay(700)   // the voice is done, a short pause
             b.onEvent(BrainEvent("transcript", "s", text = text))
             withTimeout(5_000) { while (b.turns.value.size <= n || b.turns.value.first().status != "done") delay(10) }
         }
@@ -574,6 +578,7 @@ class WhoIsWhoTest {
         b.start()
         suspend fun say(text: String) {
             val n = b.turns.value.size
+            System.currentTimeMillis().let { b.onSpoke(it, it) }; delay(700)   // the voice is done, a short pause
             b.onEvent(BrainEvent("transcript", "s", text = text))
             withTimeout(5_000) { while (b.turns.value.size <= n || b.turns.value.first().status != "done") delay(10) }
         }
@@ -594,6 +599,8 @@ class NoModelAndOffloadTest {
         b.start()
         b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what time is it?"))
         withTimeout(5_000) { while (b.turns.value.isEmpty()) delay(10) }
+        withTimeout(5_000) { while (said.isEmpty()) delay(10) }
+        System.currentTimeMillis().let { b.onSpoke(it, it) }; delay(700)   // the voice is done, a short pause
         b.onEvent(BrainEvent("transcript", "s1", text = "and the date?"))   // after: words sent together become one request
         withTimeout(5_000) { while (b.turns.value.size < 2) delay(10) }
         delay(100)
@@ -711,6 +718,7 @@ class EchoLoopTest {
         delay(300)
         assertEquals(before, calls)
         // The owner's own new question still goes through.
+        System.currentTimeMillis().let { b.onSpoke(it, it) }; delay(700)   // the voice is done, a short pause
         b.onEvent(BrainEvent("transcript", "s", text = "what about the British one, how big do they get"))
         withTimeout(5_000) { while (calls == before) delay(10) }
     }
@@ -792,6 +800,60 @@ class OneAtATimeTest {
         b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what time is it"))
         val input = doneInput(b)
         assertTrue("time" in input, input)
+    }
+
+    /** Step 1 acts at once and continues; step 2 (the answer) takes [ms]. */
+    private class WorkingLlm(val ms: Long) : Llm {
+        override val name = "working"; override val ready = true
+        var calls = 0
+        override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean): LlmResult {
+            val first = synchronized(this) { calls++ % 2 == 0 }
+            val r = if (first) """{"addressed":true,"reasoning":"work it out first","intent":"math","possible":true,"then":"continue","say":"","actions":[{"device":"this Jav","action":"math.calc","args":{"expression":"2+2"}}]}"""
+                    else { delay(ms); """{"addressed":true,"reasoning":"answer now","intent":"math","possible":true,"then":"listen","say":"It's four.","actions":[]}""" }
+            onText(r)
+            return LlmResult(r)
+        }
+    }
+
+    @Test fun neverBackToBackSentenceWhileItWorks() = runBlocking {
+        // The owner's log: segments follow each other with no gap, so "never mind" seemed to start as the request did.
+        val said = mutableListOf<String>(); val b = brain(WorkingLlm(3_000), said, interrupt = "never"); b.start()
+        b.onEvent(BrainEvent("session", "s1", event = "wake"))
+        val t0 = System.currentTimeMillis()
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what's two plus two", audioStart = t0 - 4_000, audioEnd = t0))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.outcomes.isNullOrEmpty() && b.turns.value.firstOrNull()?.steps.isNullOrEmpty()) delay(10) }
+        delay(600)   // acted, still working on the answer
+        b.onEvent(BrainEvent("transcript", "s1", text = "never mind cancel that", audioStart = t0, audioEnd = System.currentTimeMillis()))
+        withTimeout(8_000) { while (said.isEmpty()) delay(10) }
+        delay(800)
+        assertEquals(1, b.turns.value.size, b.turns.value.map { it.input to it.status }.toString())
+        assertEquals(listOf("It's four."), said)
+    }
+
+    @Test fun talkingOverTheFinishedAnswerAlwaysWorks() = runBlocking {
+        val said = mutableListOf<String>(); val b = brain(SlowLlm(ms = 200, answer = "Here is a long answer about many different things."), said, interrupt = "never"); b.start()
+        b.onEvent(BrainEvent("session", "s1", event = "wake"))
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav, tell me something"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        // still speaking (no onSpoke yet): the owner talks over it
+        val t = System.currentTimeMillis()
+        b.onEvent(BrainEvent("transcript", "s1", text = "what about the weather today", audioStart = t - 1_500, audioEnd = t))
+        withTimeout(5_000) { while (b.turns.value.count { it.status == "done" } < 2) delay(10) }
+    }
+
+    @Test fun aNewRequestStopsTheOldVoiceFirst() = runBlocking {
+        val out = mutableListOf<String>()
+        val b = Supervisor(BrainConfig(speculative = false, interrupt = "anytime"), SlowLlm(ms = 200, answer = "Here is a long answer about many different things."), { null },
+            StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) { synchronized(out) { out += d.type } } },
+            { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.input("tell me something")
+        withTimeout(5_000) { while (synchronized(out) { out.count { it == "say" } } < 1) delay(10) }
+        b.input("and something else")
+        withTimeout(5_000) { while (synchronized(out) { out.count { it == "say" } } < 2) delay(10) }
+        val o = synchronized(out) { out.toList() }
+        assertEquals(listOf("say", "stop", "say"), o.filter { it == "say" || it == "stop" }, o.toString())
     }
 
     @Test fun neverEvenWithTheWakeWord() = runBlocking {

@@ -95,6 +95,9 @@ data class BrainConfig(
      * interrupt are ignored and never shown as live text.
      */
     val interrupt: String = "keyword",
+    /** Talking over Jav's finished answer while it speaks always works (owner's default); off = [interrupt] covers its
+     *  speaking too. */
+    val interruptSpeaking: Boolean = true,
     /** Home location for weather.get when no place is named ("Bucharest", "Cluj-Napoca, Romania"). Owner's setting. */
     val location: String = "",
 )
