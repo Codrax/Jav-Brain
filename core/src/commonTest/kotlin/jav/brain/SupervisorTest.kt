@@ -882,12 +882,25 @@ class OneAtATimeTest {
         b.onEvent(BrainEvent("session", "s1", event = "wake"))
         b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what's the weather"))
         delay(2_800)
+        b.onEvent(BrainEvent("session", "s1", event = "wake"))   // a wake word doesn't stop it either
         b.onEvent(BrainEvent("transcript", "s1", text = "in Paris"))
-        // The request finishes, then one more turn gets the added words, marked as maybe noise.
-        withTimeout(15_000) { while (synchronized(llm.seen) { llm.seen.none { "added while you answered" in it } }) delay(20) }
-        val added = synchronized(llm.seen) { llm.seen.first { "added while you answered" in it } }
-        assertTrue("in Paris" in added && "weather" in added, added)
+        // The same request goes on: one more step with the added words, no new turn, nothing dropped.
+        withTimeout(15_000) { while (synchronized(llm.seen) { llm.seen.none { "the owner also said" in it } }) delay(20) }
+        val added = synchronized(llm.seen) { llm.seen.first { "the owner also said" in it } }
+        assertTrue("in Paris" in added, added)
+        withTimeout(15_000) { while (b.turns.value.first().steps.size < 2) delay(20) }
+        assertEquals(1, b.turns.value.size, b.turns.value.map { it.input }.toString())
         assertEquals(0, b.turns.value.count { it.status.startsWith("dropped") }, "nothing was dropped")
+    }
+
+    @Test fun addInformationAfterTheAnswerContinuesIt() = runBlocking {
+        val said = mutableListOf<String>(); val llm = SlowLlm(ms = 300); val b = brain(llm, said, interrupt = "add"); b.start()
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what's the weather"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        System.currentTimeMillis().let { b.onSpoke(it, it) }
+        b.onEvent(BrainEvent("transcript", "s1", text = "and tomorrow?"))
+        withTimeout(10_000) { while ((b.turns.value.firstOrNull()?.steps?.size ?: 0) < 2) delay(20) }
+        assertEquals(1, b.turns.value.size, b.turns.value.map { it.input }.toString())
     }
 
     @Test fun wordsWrittenTogetherHeardApartAreItsOwnVoice() = runBlocking {

@@ -236,10 +236,7 @@ class Supervisor(
                 val span = longArrayOf(clock(), Long.MAX_VALUE)
                 synchronized(busySpans) { busySpans.addLast(span); while (busySpans.size > 20) busySpans.removeFirst() }
                 job.join()
-                // Words added after the request's last step ("add"): one more turn decides whether they matter.
-                takeAdded().takeIf { it.isNotEmpty() && !job.isCancelled }?.let { w ->
-                    inbox.trySend(addedUtterance(u.sessionId, w.joinToString(" "), null, null, u.deviceId))
-                }
+                _activeTurn.value = null
                 // Busy while it works only: talking over the finished answer is always allowed (owner); a new request's
                 // first words stop the old voice (say), and Jav's own voice is still told apart (isEcho / echoText).
                 // "Interrupt while speaking" off: busy until the voice is done too (onSpoke moves this to the real end).
@@ -269,9 +266,10 @@ class Supervisor(
     fun onEvent(e: BrainEvent) {
         when (e.type) {
             "live" -> {
-                if (e.sessionId in quiet || !mayHear(e.audioStart, e.audioEnd)) return
+                val adding = config.interrupt == "add" && current?.isActive == true
+                if (e.sessionId in quiet || (!adding && !mayHear(e.audioStart, e.audioEnd))) return
                 // Talking over Jav's finished answer always works (owner: the setting is for while it works on one).
-                if (config.interrupt == "anytime" || (config.interruptSpeaking && current?.isActive != true)) bargeIn(e.text)
+                if (!adding && (config.interrupt == "anytime" || (config.interruptSpeaking && current?.isActive != true))) bargeIn(e.text)
                 if (!isEcho(e.audioStart, e.audioEnd) && !echoText(e.text.orEmpty(), partial = true)) _live.value = e
             }
             "session" -> onSession(e)
@@ -292,7 +290,7 @@ class Supervisor(
                 val now = clock()
                 val ownName = talkingNow() && OWN_NAME.containsMatchIn(nowSaying)
                 if (busySince(now) == null && talkingNow() && !ownName) stopTalking("wake word")   // only speaking (Interrupt while speaking)
-                else if (busySince(now) != null && config.interrupt != "never" && !ownName) {
+                else if (busySince(now) != null && config.interrupt != "never" && config.interrupt != "add" && !ownName) {
                     synchronized(interrupts) { interrupts.addLast(now); while (interrupts.size > 10) interrupts.removeFirst() }
                     if (talkingNow()) stopTalking("wake word")
                     // A request already answered or acted on gives way to the new one (what ran stays done); one not yet
@@ -319,7 +317,8 @@ class Supervisor(
             "speech_end" -> {
                 val l = _live.value
                 val busy = currentU?.let { it.voice && !it.committed && it.sessionId == e.sessionId && current?.isActive == true } == true
-                if (config.speculative && l != null && l.sessionId == e.sessionId && !l.text.isNullOrBlank() && pending == null && !busy && e.sessionId !in closed
+                val adding = config.interrupt == "add" && current?.isActive == true
+                if (config.speculative && l != null && l.sessionId == e.sessionId && !l.text.isNullOrBlank() && pending == null && !busy && !adding && e.sessionId !in closed
                     && mayHear(l.audioStart, l.audioEnd) && !echoText(l.text.orEmpty())) {
                     val u = Utterance(e.sessionId, l.text.trim(), "live", l.audioStart, l.audioEnd, l.deviceId.ifBlank { e.deviceId })
                     pending = u
@@ -388,10 +387,10 @@ class Supervisor(
         val ownVoice = isEcho(e.audioStart, e.audioEnd) || echoText(text)
         // Interrupt "add" (owner: "Add information"): words said while Jav works don't stop it; they go to the request
         // as more information, and the model decides whether they matter or were background talk.
-        if (!ownVoice && config.interrupt == "add" && text.isNotBlank() && e.sessionId !in quiet && e.sessionId !in closed && !mayHear(e.audioStart, e.audioEnd)) {
+        if (!ownVoice && config.interrupt == "add" && text.isNotBlank() && e.sessionId !in quiet && e.sessionId !in closed && current?.isActive == true) {
             pending?.takeIf { it.sessionId == e.sessionId }?.let { pending = null; it.final.complete("") }
-            if (current?.isActive == true) { synchronized(addedInfo) { addedInfo += text }; log(LogLevel.INFO, "more information for the request: \"$text\"") }
-            else inbox.trySend(addedUtterance(e.sessionId, text, e.audioStart, e.audioEnd, e.deviceId))
+            synchronized(addedInfo) { addedInfo += text }
+            log(LogLevel.INFO, "more information for the request: \"$text\"")
             return
         }
         if (ownVoice || !mayHear(e.audioStart, e.audioEnd)) {
@@ -444,18 +443,35 @@ class Supervisor(
     // ---- interrupting Jav while it works (BrainConfig.interrupt)
     /** Interrupt "add": words heard while the current request runs, for its next step (or one more turn after it). */
     private val addedInfo = mutableListOf<String>()
+    private val _activeTurn = MutableStateFlow<Long?>(null)
+    /** The turn being worked on, or waiting for more words ("add"): apps keep showing it across a new wake word. */
+    val activeTurn: StateFlow<Long?> = _activeTurn.asStateFlow()
     /** The request being / last worked on, as heard (for "added while you answered …"). */
     @Volatile private var lastRequest = ""
 
     private fun takeAdded(): List<String> = synchronized(addedInfo) { addedInfo.toList().also { addedInfo.clear() } }
 
-    private fun addedNote(words: List<String>) = "While you worked, this was also heard: " + words.joinToString(" ") { "\"$it\"" } +
-        ". It may be the owner adding to or correcting the request, or background talk / noise: use it only if it fits the request; otherwise ignore it."
+    private fun addedNote(words: List<String>) = "While you worked on this, the owner also said: " + words.joinToString(" ") { "\"$it\"" } +
+        ". If it adds to, corrects or follows up on the request, or asks something new, handle it now as this request's next step " +
+        "(redo or extend your answer, run what it needs). " +
+        "If it's background talk or noise, keep your answer: then \"listen\", say \"\", no actions."
 
-    /** Words added after the request's last step: one more turn, which decides whether they matter (not addressed = noise). */
-    private fun addedUtterance(sid: String?, text: String, a0: Long?, a1: Long?, deviceId: String) =
-        Utterance(sid, "(added while you answered \"${lastRequest.take(200)}\"; maybe more information for it, maybe background talk or noise) $text",
-            "transcript", a0, a1, deviceId).also { it.final.complete(null) }
+    private fun hasAdded() = synchronized(addedInfo) { addedInfo.isNotEmpty() }
+
+    /**
+     * "add": the request's last step is done; the turn shows as done, but words the owner adds while Jav still speaks
+     * the answer, or right after, continue it as one more step (owner: "it's supposed to go fluidly", the steps stay).
+     */
+    private suspend fun awaitAdded(): List<String> {
+        val t0 = clock()
+        while (clock() - t0 < 60_000) {
+            if (hasAdded()) { delay(400); return takeAdded() }   // a moment for the rest of the sentence
+            // until Jav's voice is done, then a short while for the owner to go on (their words reach the brain ~1 s late)
+            if (!talkingNow() && clock() - maxOf(t0, sayingUntil) > 3_500) break
+            delay(100)
+        }
+        return takeAdded()
+    }
 
     /** When Jav worked on a request: [start, end] epoch ms, end = MAX while it still runs (not while it only speaks the answer). */
     private val busySpans = ArrayDeque<LongArray>()
@@ -556,6 +572,7 @@ class Supervisor(
         val turnId = nextTurnId++
         u.turnId = turnId
         record(Turn(turnId, u.sessionId, text, u.source, "thinking", startedAt = t0))
+        _activeTurn.value = turnId
         if (u.voice || u.source == "manual") lastRequest = text
         _state.value = "thinking"
         runCatching { session()?.extend(config.thinkExtendMs) }
@@ -623,7 +640,10 @@ class Supervisor(
         while (true) {
             val n = steps.size + 1
             val last = d.then != "continue"
-            if (d.say.isNotBlank() && d.say.trim() != saidEarly?.trim()) say(u.sessionId, d.say, if (last) "answer" else "update")
+            // "add": more words came in while this answer was being worked out and it does nothing: don't say what may be
+            // out of date, the next step (with them) answers.
+            val hold = config.interrupt == "add" && last && d.actions.isEmpty() && hasAdded()
+            if (!hold && d.say.isNotBlank() && d.say.trim() != saidEarly?.trim()) say(u.sessionId, d.say, if (last) "answer" else "update")
             saidEarly = null
             var results = emptyList<ActionOutcome>()
             if (d.actions.isNotEmpty()) {
@@ -640,9 +660,18 @@ class Supervisor(
             val unanswered = d.then != "continue" && results.isNotEmpty() &&
                 (results.any { it.ok && it.action in ActionHints.reads } || PROGRESS.containsMatchIn(d.say))
             if (unanswered) log(LogLevel.DEBUG, "step $n read something but didn't answer: one more step")
-            val again = d.then == "continue" || failed.isNotEmpty() || unanswered
+            var added = takeAdded()
+            var again = d.then == "continue" || failed.isNotEmpty() || unanswered || added.isNotEmpty()
+            if (!again && config.interrupt == "add") {
+                // Done, unless the owner goes on: the turn shows as done meanwhile.
+                update(turnId) { it.copy(status = "done", decision = d, outcomes = outcomes, rounds = steps.size, steps = steps.toList()) }
+                _state.value = "idle"
+                added = awaitAdded()
+                again = added.isNotEmpty()
+                if (again) log(LogLevel.INFO, "continuing with what the owner added: ${added.joinToString(" ")}")
+            }
             if (!again) break
-            if (n >= config.maxSteps) {
+            if (n >= config.maxSteps + (if (added.isNotEmpty()) 4 else 0)) {
                 say(u.sessionId, if (anyFailed) "Sorry, I couldn't get that done." else "Sorry, that's taking too many steps. Let's try it another way.")
                 break
             }
@@ -651,7 +680,7 @@ class Supervisor(
             stepStart = clock()
             val res = Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
                 "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images") }).take(700) else "FAILED: ${r.error}"
-            }) + takeAdded().let { w -> if (w.isEmpty()) "" else "\n" + addedNote(w) } + when {
+            }) + (if (added.isEmpty()) "" else "\n" + addedNote(added)) + when {
                 failed.isNotEmpty() -> "\nSomething failed. Try another way if there is one, else tell the owner in one short sentence what didn't work and why."
                 unanswered -> "\nYou haven't told the owner the result yet: answer now, from these results."
                 else -> "\nNext step, or the final answer."
