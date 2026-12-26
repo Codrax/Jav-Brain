@@ -154,7 +154,7 @@ object ActionHints {
         "calendar.create" to "title; start: YYYY-MM-DD for all day, YYYY-MM-DDTHH:MM for a time (from Now); end: only if said (default 1 hour / that day); location, notes: only if said; reminders: how long before, e.g. 10m, 1h, 1d (several with commas), only if said; calendar: only if named, else empty (the default one)",
         "calendar.edit" to "event: its title as said; calendar: only if named; then only what changes: title, start, end, location, notes (none clears), move_to (another calendar); reminders: replace them all (none = remove all); add_reminders: more, e.g. 1h; remove_reminders: those, or all. Empty = unchanged",
         "calendar.delete" to "event: its title as said; calendar: only if named, else empty",
-        "download.start" to "url: the file's own address (from web.read's \"Download links\", never a web page or a made-up link); to: a folder, only if the owner names one (else empty: Downloads). Runs in the background: say it started; you'll be told when it ends",
+        "download.start" to "url: the file's own address (from web.read's \"Download links\", never a web page or a made-up link), or pictures / picture:N (the last search's pictures); to: a folder, only if the owner names one (else empty: Downloads). Starts it in the background -> done, or its progress (size, speed): then say it's downloading; you'll be told when it ends",
         "download.status" to "id: empty for all -> each download's progress",
         "download.cancel" to "id: empty = the one running",
         "jobs.list" to "-> what's downloading or running in the background, with its progress (how's the download going?)",
@@ -215,6 +215,8 @@ object ActionHints {
     val hidden = setOf(
         "screenshot.take",
         "knowledge.get", "knowledge.list", "knowledge.set", "ai.complete",
+        // They wait for the whole file (owner: Jav waited on a 2.6 GB ISO): download.start instead.
+        "filesystem.download", "download.download",
     )
 
     fun describe(action: String) = action + "(" + (args[action] ?: "") + ")"

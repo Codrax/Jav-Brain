@@ -919,7 +919,7 @@ class Supervisor(
                         ActionOutcome(self.name, a.action, true, buildJsonObject {
                             put("results", kotlinx.serialization.json.JsonPrimitive(text))
                             // The model sees how many, not the links: filesystem.download url=pictures saves them.
-                            if (imgs.isNotEmpty()) put("pictures", kotlinx.serialization.json.JsonPrimitive("${imgs.size} (save with filesystem.download url=pictures or picture:1..${imgs.size})"))
+                            if (imgs.isNotEmpty()) put("pictures", kotlinx.serialization.json.JsonPrimitive("${imgs.size} (save with download.start url=pictures or picture:1..${imgs.size})"))
                             // The sites' links, for suggestion pills (hidden from the model like the pictures).
                             if (hits.isNotEmpty()) put("sites", kotlinx.serialization.json.JsonArray(hits.map { h -> buildJsonObject {
                                 put("url", kotlinx.serialization.json.JsonPrimitive(h.url)); put("title", kotlinx.serialization.json.JsonPrimitive(h.title)) } }))
@@ -972,6 +972,10 @@ class Supervisor(
         val dev = _devices.value.firstOrNull { it.name.equals(a.device, true) } ?: _devices.value.firstOrNull { it.uuid == a.device }
             ?: return ActionOutcome(a.device, a.action, false, error = "unknown device").also { log(LogLevel.WARN, "unknown device ${a.device}") }
         if (a.action == "filesystem.download") pictureLinks(a.args)?.let { links -> return savePictures(g, dev, a, links) }
+        // "Save those pictures" through download.start (filesystem.download is hidden now): each one saved whole.
+        if (a.action == "download.start") pictureLinks(a.args)?.let { links ->
+            return savePictures(g, dev, a.copy(action = "filesystem.download"), links).copy(action = a.action)
+        }
         // One action never holds the request for more than a minute (a device or the proxy that never answers).
         val r = try {
             kotlinx.coroutines.withTimeoutOrNull(ACTION_LIMIT_MS) { g.control(dev.uuid, a.action, a.args) }
@@ -1009,7 +1013,8 @@ class Supervisor(
     /** jobs.list on "this Jav": every background job with its progress, for "how's the download going?". */
     private fun jobsList(): ActionOutcome {
         val l = _jobs.value
-        showJobs(l.filter { it.state == "running" }.ifEmpty { l.take(1) }.map { it.key })
+        // Every download of the last hour (owner: "it will show you all the downloads and all their progress bars").
+        showJobs(l.filter { it.state == "running" || clock() - it.endedAt < 3_600_000 }.ifEmpty { l.take(1) }.map { it.key })
         return ActionOutcome(self.name, "jobs.list", true, buildJsonObject {
             put("jobs", kotlinx.serialization.json.JsonPrimitive(if (l.isEmpty()) "nothing running or finished lately" else l.take(8).joinToString("; ") { j ->
                 "${j.kind} ${j.title} on ${j.device}: ${j.state}" + (if (j.percent >= 0 && j.state == "running") " ${j.percent} %" else "") +
@@ -1018,16 +1023,19 @@ class Supervisor(
         })
     }
 
-    private fun downloadDetail(d: JsonObject): String = listOfNotNull(
+    private fun downloadDetail(d: JsonObject): String = if (d.s("state") == "done") d.s("size") ?: d.s("done").orEmpty() else listOfNotNull(
         d.s("done")?.let { done -> d.s("size")?.let { "$done of $it" } ?: done }, d.s("speed"), d.s("left")?.let { "$it left" }).joinToString(", ")
 
     /** download.start ran: watch it on that device until it ends, then tell the owner (owner: Jav re-activates). */
     private fun startDownloadJob(dev: DeviceInfo, r: ActionOutcome) {
         val id = r.data?.s("id") ?: return
         val name = r.data.s("name") ?: "the file"
+        val first = r.data.s("state")
         val job = BackgroundJob("${dev.uuid}/$id", "download", dev.name, id, name, path = r.data.s("path"),
-            detail = r.data.s("size")?.takeIf { it != "unknown" }.orEmpty(), turnId = currentU?.turnId ?: 0, startedAt = clock())
+            state = if (first == null || first == "downloading") "running" else first, percent = r.data.s("percent")?.toIntOrNull() ?: -1,
+            detail = downloadDetail(r.data), turnId = currentU?.turnId ?: 0, startedAt = clock(), endedAt = if (first == "done") clock() else 0)
         putJob(job); showJobs(listOf(job.key))
+        if (job.state != "running") return   // done within the 5 s download.start waits: the answer says so
         log(LogLevel.INFO, "background job: download $name on ${dev.name}")
         scope.launch {
             var j = job; var misses = 0
@@ -1561,7 +1569,7 @@ class Supervisor(
         if (heard != null && PICTURE_WORD.containsMatchIn(heard)) {
             val fixed = d.actions.map { a ->
                 val url = (a.args["url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
-                if (a.action == "filesystem.download" && url.startsWith("http") && lastPictures.none { it.full == url || it.thumb == url })
+                if ((a.action == "filesystem.download" || a.action == "download.start") && url.startsWith("http") && lastPictures.none { it.full == url || it.thumb == url })
                     a.copy(args = JsonObject(a.args + ("url" to kotlinx.serialization.json.JsonPrimitive("pictures")))).also { log(LogLevel.WARN, "download of $url → the search's pictures") }
                 else a
             }
