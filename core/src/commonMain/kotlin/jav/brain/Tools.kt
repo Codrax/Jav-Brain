@@ -41,6 +41,7 @@ object ActionHints {
         "android-message.send" to listOf("to", "text"),
         "filesystem.move" to listOf("from", "to"),
         "web.search" to listOf("query"),
+        "desktops.switch" to listOf("to"),
         "screen.look" to listOf("device", "question"),
         "web.read" to listOf("url"),
     )
@@ -74,6 +75,8 @@ object ActionHints {
         "input.text" to "text", "input.key" to "key e.g. ctrl+s", "input.tap" to "x, y",
         "window.list" to "", "window.focus" to "match", "window.desktop" to "match, desktop",
         "window.minimize" to "match", "window.maximize" to "match", "window.geometry" to "match, x?, y?, width?, height?",
+        "desktops.list" to "-> the virtual desktops and which one is shown",
+        "desktops.switch" to "to: a desktop number (1 = first), its name, next or previous. For: switch / go to desktop N, next desktop",
         "lock.screen" to "", "poweroff.now" to "", "reboot.now" to "",
         "services.list" to "", "services.status" to "name", "services.control" to "name, op: start|stop|restart",
         "packages.install" to "package", "packages.remove" to "package", "packages.upgrade" to "",
@@ -103,7 +106,7 @@ object ActionHints {
     /** Actions that only read something: their result has to be told to the owner (another step reads it). */
     val reads = setOf(
         "info.get", "media.info", "android-contacts.search", "android-message.list", "clipboard.get",
-        "filesystem.list", "filesystem.stat", "process.list", "window.list", "launch.list", "knowledge.list",
+        "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",
     )
 
