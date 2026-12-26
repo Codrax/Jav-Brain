@@ -159,7 +159,10 @@ class WebSearch(private val config: () -> BrainConfig) {
         }
         val status = r.status.value
         val body = runCatching { r.bodyAsText() }.getOrDefault("")
-        val text = if (status in 200..299) Html.article(body) else ""
+        val text0 = if (status in 200..299) Html.article(body) else ""
+        // Links to files on the page (owner: "download the latest CachyOS ISO": the model needs the file's address).
+        val files = if (status in 200..299) fileLinks(body, u) else emptyList()
+        val text = if (files.isEmpty()) text0 else text0.take(max - 900).trimEnd() + "\nDownload links on this page: " + files.joinToString(" ; ")
         val wall = status in setOf(202, 401, 403, 429, 503) || Regex("(?i)captcha|just a moment\\.\\.\\.|enable javascript|are you a robot|access denied").containsMatchIn(body.take(20_000)) && text.length < 600
         if (!wall && text.length >= 200) return text.take(max)
         val summary = Html.description(body)
@@ -171,6 +174,13 @@ class WebSearch(private val config: () -> BrainConfig) {
         }
         throw IllegalStateException("$why: read another result's link, or answer from the search snippets")
     }
+
+    private val FILE_LINK = Regex("""href\s*=\s*["']([^"'#\s]+\.(?:iso|img|zip|7z|rar|tar|gz|xz|zst|bz2|tgz|exe|msi|dmg|pkg|apk|deb|rpm|appimage|flatpak|jar|pdf|mp3|mp4|mkv|torrent))(?:\?[^"'\s]*)?["']""", RegexOption.IGNORE_CASE)
+
+    /** Absolute addresses of the files a page links to (up to 8, checksums and signatures left out). */
+    internal fun fileLinks(html: String, base: String): List<String> = FILE_LINK.findAll(html).mapNotNull { m ->
+        runCatching { java.net.URI(base).resolve(m.groupValues[1].replace("&amp;", "&")).toString() }.getOrNull()
+    }.filter { it.startsWith("http") }.distinct().take(8).toList()
 
     /** en.wikipedia.org/wiki/Title → the article as plain text (the API, not the page). */
     private suspend fun wikipediaPage(u: String, host: String): String? {

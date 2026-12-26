@@ -130,6 +130,31 @@ data class Turn(
     val suggestions: List<Suggestion> = emptyList(),
     /** Sent by another Jav ("Jav on samsung SM-S911B"): apps show it as a label; the model isn't told (owner). */
     val from: String = "",
+    /** Background jobs this turn started or asked about ([BackgroundJob.key]): apps show their progress bars. */
+    val jobs: List<String> = emptyList(),
+)
+
+/**
+ * Something Jav started that keeps going after its answer (owner: "a new type of process event": a download), watched
+ * by the brain; when it ends Jav speaks up again on its own (a turn with source "job").
+ */
+@Serializable
+data class BackgroundJob(
+    val key: String,
+    val kind: String,
+    val device: String,
+    val id: String,
+    val title: String,
+    /** running | done | failed | cancelled */
+    val state: String = "running",
+    /** 0..100, -1 = unknown. */
+    val percent: Int = -1,
+    val detail: String = "",
+    val path: String? = null,
+    val error: String? = null,
+    val turnId: Long = 0,
+    val startedAt: Long = 0,
+    val endedAt: Long = 0,
 )
 
 @Serializable

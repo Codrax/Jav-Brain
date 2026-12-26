@@ -11,6 +11,7 @@ If `authToken` is set, every route except `/health` needs `Authorization: Bearer
 | `POST /brain/events` | a BrainEvent over HTTP (testing) | 204 |
 | `POST /brain/input` | `{"text":"…"}` typed to Jav (testing): handled like a final transcript | 202 |
 | `GET /turns` | recent utterances and what was done with them, newest first | `[Turn]` |
+| `GET /jobs` | background jobs Jav started (downloads): progress, state; a finished one gets a turn of its own (source `job`, spoken unprompted) | `[BackgroundJob]` |
 | `GET /outputs?after=<id>` | say directives with id > `after`, oldest first | `[OutputDirective]` |
 | `POST /output/spoke` | `{"start":ms,"end":ms}`: the output played Jav's voice then (echo suppression) | 204 |
 

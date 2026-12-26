@@ -90,7 +90,7 @@ class Supervisor(
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
         listOf("conversation", "math", "units", "random", "time") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
-        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until") + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
+        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until", "jobs.list") + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
             (if (llm.canSee) listOf("screen.look") else emptyList()) + appActions.keys)
     /** This Jav as a device (its own actions: math.calc, weather.get, time.wait…), for the app's workflow editor. */
     fun selfDevice(): DeviceInfo = self
@@ -104,6 +104,9 @@ class Supervisor(
     private fun allDevices() = listOf(self) + _devices.value
     private var lastActivity = 0L
     private var nextTurnId = 1L
+    private val _jobs = MutableStateFlow<List<BackgroundJob>>(emptyList())
+    /** Downloads and other background jobs Jav started (newest first, the last 20). */
+    val jobs: StateFlow<List<BackgroundJob>> = _jobs.asStateFlow()
     private var nextOutputId = 1L
     /** Utterance waiting for its final transcript (speculative start on the live text). */
     @Volatile private var pending: Utterance? = null
@@ -960,6 +963,7 @@ class Supervisor(
             if (a.action == "devices.capabilities") return ActionOutcome(self.name, a.action, true, buildJsonObject {
                 put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
             })
+            if (a.action == "jobs.list") return jobsList()
             if (a.action != "conversation.reset") return ActionOutcome(self.name, a.action, false, error = "unknown action")
             resetAfterTurn = true   // cleared once this turn is over, the reset exchange included
             return ActionOutcome(self.name, a.action, true, buildJsonObject { put("reset", kotlinx.serialization.json.JsonPrimitive(true)) })
@@ -976,9 +980,91 @@ class Supervisor(
             ActionOutcome(dev.name, a.action, false, error = e.message)
         }.copy(device = dev.name)
         log(if (r.ok) LogLevel.INFO else LogLevel.WARN, "${dev.name}: ${a.action}(${a.args}) → ${if (r.ok) "ok" else r.error}")
+        if (r.ok && a.action == "download.start") startDownloadJob(dev, r)
+        if (r.ok && a.action == "download.status") showJobs(_jobs.value.filter { it.device == dev.name }.map { it.key })
         if (a.action == "workflows.create" && !r.ok && r.error?.contains("already a workflow") == true)
             return r.copy(error = r.error + ": to change it, use workflows.add_step / move_step / remove_step / change_step on it")
         return if (a.action == "workflows.run" || a.action == "workflows.export") afterWorkflow(a, r) else r
+    }
+
+    /** A bulleted answer out loud (owner wanted lists one per line on screen): the bullets go, each item ends as a phrase. */
+    internal fun spokenList(t: String): String {
+        if ('\n' !in t) return t
+        return t.lines().map { it.trim().replace(Regex("""^([•*\-–]|\d+[.)])\s+"""), "") }.filter { it.isNotEmpty() }
+            .joinToString(" ") { if (it.last() in ".!?:;,") it else "$it." }
+    }
+
+    // ------------------------------------------------------------------ background jobs
+
+    private fun JsonObject.s(k: String) = (this[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+
+    /** The progress bars of [keys] go on the current turn (owner: "if I ask about it … show the progress bar again"). */
+    private fun showJobs(keys: List<String>) {
+        val t = currentU?.turnId ?: return
+        if (keys.isNotEmpty()) update(t) { it.copy(jobs = (it.jobs + keys).distinct()) }
+    }
+
+    private fun putJob(j: BackgroundJob) = _jobs.update { l -> (listOf(j) + l.filter { it.key != j.key }).sortedByDescending { it.startedAt }.take(20) }
+
+    /** jobs.list on "this Jav": every background job with its progress, for "how's the download going?". */
+    private fun jobsList(): ActionOutcome {
+        val l = _jobs.value
+        showJobs(l.filter { it.state == "running" }.ifEmpty { l.take(1) }.map { it.key })
+        return ActionOutcome(self.name, "jobs.list", true, buildJsonObject {
+            put("jobs", kotlinx.serialization.json.JsonPrimitive(if (l.isEmpty()) "nothing running or finished lately" else l.take(8).joinToString("; ") { j ->
+                "${j.kind} ${j.title} on ${j.device}: ${j.state}" + (if (j.percent >= 0 && j.state == "running") " ${j.percent} %" else "") +
+                    (if (j.detail.isNotBlank()) " (${j.detail})" else "") + (j.error?.let { " ($it)" } ?: "") + (j.path?.takeIf { j.state == "done" }?.let { ", saved as $it" } ?: "")
+            }))
+        })
+    }
+
+    private fun downloadDetail(d: JsonObject): String = listOfNotNull(
+        d.s("done")?.let { done -> d.s("size")?.let { "$done of $it" } ?: done }, d.s("speed"), d.s("left")?.let { "$it left" }).joinToString(", ")
+
+    /** download.start ran: watch it on that device until it ends, then tell the owner (owner: Jav re-activates). */
+    private fun startDownloadJob(dev: DeviceInfo, r: ActionOutcome) {
+        val id = r.data?.s("id") ?: return
+        val name = r.data.s("name") ?: "the file"
+        val job = BackgroundJob("${dev.uuid}/$id", "download", dev.name, id, name, path = r.data.s("path"),
+            detail = r.data.s("size")?.takeIf { it != "unknown" }.orEmpty(), turnId = currentU?.turnId ?: 0, startedAt = clock())
+        putJob(job); showJobs(listOf(job.key))
+        log(LogLevel.INFO, "background job: download $name on ${dev.name}")
+        scope.launch {
+            var j = job; var misses = 0
+            while (j.state == "running") {
+                delay(1_500)
+                val g = gateway() ?: break
+                val st = runCatching { g.control(dev.uuid, "download.status", buildJsonObject { put("id", kotlinx.serialization.json.JsonPrimitive(id)) }, 10_000) }.getOrNull()
+                val d = ((st?.data?.get("downloads") as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject)
+                if (st?.ok != true || d == null) { if (++misses > 40) { j = j.copy(state = "failed", error = "${dev.name} stopped answering"); putJob(j) }; continue }
+                misses = 0
+                val state = when (d.s("state")) { "downloading" -> "running"; null -> "running"; else -> d.s("state")!! }
+                j = j.copy(state = state, percent = d.s("percent")?.toIntOrNull() ?: -1, detail = downloadDetail(d), path = d.s("path") ?: j.path,
+                    title = d.s("name") ?: j.title, error = d.s("error"), endedAt = if (state != "running") clock() else 0)
+                putJob(j)
+            }
+            if (j.state != "running") jobEnded(j, dev)
+        }
+    }
+
+    /** A job ended: a turn of its own (source "job") and Jav says so, unprompted. */
+    private suspend fun jobEnded(j: BackgroundJob, dev: DeviceInfo) {
+        val where = j.path?.substringBeforeLast('/')?.substringAfterLast('/')?.ifBlank { null }
+        val text = when (j.state) {
+            "done" -> "${j.title} finished downloading" + (where?.let { " to your $it folder" } ?: "") + if (dev.name.equals(config.deviceId, true)) "." else " on ${dev.name}."
+            "cancelled" -> "The download of ${j.title} was cancelled."
+            else -> "The download of ${j.title} failed: ${j.error ?: "unknown error"}."
+        }
+        val pills = if (j.state == "done" && j.path != null && "launch.open" in dev.actions) listOf(
+            Suggestion("Open", "link", device = dev.name, action = "launch.open", args = buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(j.path)) }),
+            Suggestion("Show in folder", "link", device = dev.name, action = "launch.open", args = buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(j.path.substringBeforeLast('/'))) }),
+        ) else emptyList()
+        val id = nextTurnId++
+        record(Turn(id, null, "", "job", "done", decision = Decision(addressed = true, say = text), steps = listOf(Step(1, say = text)),
+            startedAt = clock(), suggestions = pills, jobs = listOf(j.key)))
+        _activeTurn.value = id
+        log(LogLevel.INFO, "background job ended: ${j.title} ${j.state}")
+        say(null, text)
     }
 
     /** Steps this turn's workflow runs added (they don't count towards maxSteps). */
@@ -1308,7 +1394,7 @@ class Supervisor(
             output.emit(OutputDirective(0, sessionId, type = "stop", interrupt = true, createdAt = clock()))   // before the new words
         }
         if (turn != null) sayingTurn = turn
-        val text = ownerNotMe(text0)
+        val text = spokenList(ownerNotMe(text0))
         lastSpokeAt = clock()
         // Until the output reports the end (onSpoke): roughly how long this takes to say, ~2.6 words a second.
         nowSaying = if (talkingNow()) "$nowSaying $text" else text

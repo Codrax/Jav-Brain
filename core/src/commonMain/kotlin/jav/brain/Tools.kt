@@ -83,6 +83,7 @@ object ActionHints {
         "filesystem.append" to listOf("path", "text"),
         "filesystem.download" to listOf("url", "to"),
         "web.search" to listOf("query"),
+        "download.start" to listOf("url", "to"), "download.status" to listOf("id"), "download.cancel" to listOf("id"),
         "desktops.switch" to listOf("to"),
         "screen.look" to listOf("device", "question"),
         "web.read" to listOf("url"),
@@ -153,6 +154,10 @@ object ActionHints {
         "calendar.create" to "title; start: YYYY-MM-DD for all day, YYYY-MM-DDTHH:MM for a time (from Now); end: only if said (default 1 hour / that day); location, notes: only if said; reminders: how long before, e.g. 10m, 1h, 1d (several with commas), only if said; calendar: only if named, else empty (the default one)",
         "calendar.edit" to "event: its title as said; calendar: only if named; then only what changes: title, start, end, location, notes (none clears), move_to (another calendar); reminders: replace them all (none = remove all); add_reminders: more, e.g. 1h; remove_reminders: those, or all. Empty = unchanged",
         "calendar.delete" to "event: its title as said; calendar: only if named, else empty",
+        "download.start" to "url: the file's own address (from web.read's \"Download links\", never a web page or a made-up link); to: a folder, only if the owner names one (else empty: Downloads). Runs in the background: say it started; you'll be told when it ends",
+        "download.status" to "id: empty for all -> each download's progress",
+        "download.cancel" to "id: empty = the one running",
+        "jobs.list" to "-> what's downloading or running in the background, with its progress (how's the download going?)",
         "android.viewlists" to "-> the owner's task lists: name, open tasks, which one new tasks go to",
         "android.completetask" to "THE action to mark a task done / completed / finished, or not done again. task: its title as said; done: true = done, false = not done; list: only if named, else empty",
         "android-call.dial" to "to: the contact's name as said (e.g. Alex) or a number; names are looked up in the contacts",
@@ -194,7 +199,7 @@ object ActionHints {
      */
     /** Actions that only read something: their result has to be told to the owner (another step reads it). */
     val reads = setOf(
-        "info.get", "media.info", "android-contacts.search", "android.viewtasks", "android.viewlists", "calendar.calendars", "calendar.view", "android-message.list", "clipboard.get",
+        "info.get", "media.info", "android-contacts.search", "android.viewtasks", "android.viewlists", "download.status", "jobs.list", "calendar.calendars", "calendar.view", "android-message.list", "clipboard.get",
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",
         "usage.get", "math.calc", "random.generate", "units.convert", "weather.get", "exchange.convert", "filesystem.search", "terminal.run",

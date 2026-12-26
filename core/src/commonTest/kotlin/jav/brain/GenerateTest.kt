@@ -468,6 +468,43 @@ class WorkflowsTest {
         assertTrue(gw.calls.first().startsWith("""android.completetask {"task":"feed the cat","done":"true""""), gw.calls.toString())
     }
 
+    @Test fun bulletsAreNotSpoken() {
+        val b = brain(object : DeviceGateway {
+            override suspend fun devices() = emptyList<DeviceInfo>()
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long) = ActionOutcome("x", action, false)
+        }, FakeLlm { "" })
+        assertEquals("You have 2 tasks: Feed the cat. Fix the house.", b.spokenList("You have 2 tasks:\n• Feed the cat\n• Fix the house"))
+        assertEquals("Hi.", b.spokenList("Hi."))
+    }
+
+    // Owner: a download runs in the background; when it's done Jav speaks up again on its own, with a progress bar on the way.
+    @Test fun downloadJobReactivatesJav() = runBlocking {
+        var polls = 0
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("pc1", "codrut-desktop", "linux", true, listOf("download", "launch"),
+                listOf("download.start", "download.status", "launch.open")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome = when (action) {
+                "download.start" -> ActionOutcome("codrut-desktop", action, true, buildJsonObject { put("id", JsonPrimitive("d1")); put("name", JsonPrimitive("cachyos.iso")); put("path", JsonPrimitive("/home/c/Downloads/cachyos.iso")); put("size", JsonPrimitive("2.6 GB")) })
+                else -> { polls++; val done = polls >= 2
+                    ActionOutcome("codrut-desktop", action, true, buildJsonObject { put("downloads", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject {
+                        put("id", JsonPrimitive("d1")); put("name", JsonPrimitive("cachyos.iso")); put("path", JsonPrimitive("/home/c/Downloads/cachyos.iso"))
+                        put("state", JsonPrimitive(if (done) "done" else "downloading")); put("percent", JsonPrimitive(if (done) 100 else 40)) }))) }) }
+            }
+        }
+        var n = 0
+        val llm = FakeLlm { if (n++ == 0) """{"addressed": true, "then": "continue", "say": "", "actions": [{"device": "codrut-desktop", "action": "download.start", "args": {"url": "https://x.org/cachyos.iso", "to": ""}}]}"""
+            else """{"addressed": true, "then": "listen", "say": "Downloading it now.", "actions": []}""" }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, download the latest CachyOS ISO")
+        withTimeout(5_000) { while (b.turns.value.lastOrNull()?.status != "done") delay(10) }
+        assertEquals(1, b.turns.value.last().jobs.size)
+        withTimeout(10_000) { while (b.turns.value.none { it.source == "job" }) delay(20) }
+        val job = b.turns.value.first { it.source == "job" }
+        assertTrue(job.decision!!.say.startsWith("cachyos.iso finished downloading to your Downloads folder"), job.decision!!.say)
+        assertEquals(listOf("Open", "Show in folder"), job.suggestions.map { it.text })
+        assertEquals("done", b.jobs.value.single().state)
+    }
+
     @Test fun closestWorkflowName() {
         val names = listOf("Wake PC", "Morning routine", "Night")
         assertEquals("Wake PC", closestName("WakeBC", names))

@@ -68,6 +68,10 @@ class BrainServer(private val brain: Supervisor, private val deviceId: () -> Str
                     if (!authorized()) return@get
                     call.respondText(BrainJson.encodeToString(ListSerializer(Turn.serializer()), brain.turns.value), io.ktor.http.ContentType.Application.Json)
                 }
+                get("/jobs") {
+                    if (!authorized()) return@get
+                    call.respondText(BrainJson.encodeToString(ListSerializer(BackgroundJob.serializer()), brain.jobs.value), io.ktor.http.ContentType.Application.Json)
+                }
                 get("/outputs") {
                     if (!authorized()) return@get
                     val after = call.request.queryParameters["after"]?.toLongOrNull() ?: 0

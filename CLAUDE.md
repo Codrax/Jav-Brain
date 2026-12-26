@@ -304,3 +304,11 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   `sites`); its pills: "Copy" (one value) / "Copy all", plus "Save as file" (`save`, args text + name "<kind>.txt") when there
   are several values or one is over 64 characters. The app copies / opens its own save dialog. Text Jav wrote on request
   ("write / compose / draft a message, email, post, poem …", COMPOSE) gets a Copy pill with the answer minus its lead-in.
+- **Background jobs** (owner: "a new type of process event": Jav starts it, answers, and speaks up again when it ends):
+  a `download.start` that ran becomes a `BackgroundJob` (Protocol.kt, `Supervisor.jobs`, `GET /jobs`), polled with
+  download.status every 1.5 s; `Turn.jobs` = the jobs a turn started or asked about (Javy draws their progress bars).
+  When it ends: a turn of its own (source `job`, the active turn, Open / Show in folder pills) and it's said unprompted;
+  Javy comes back on screen for it. "How's the download going?" → `jobs.list` on "this Jav" (the bars show again).
+  web.read lists a page's "Download links" (files only) so the model can find the file's address.
+- **Lists** (owner: tasks / contacts / files were one long comma line): prompt rule, one item per line starting with "• ";
+  spoken without the bullets (`spokenList`).
