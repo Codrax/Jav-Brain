@@ -57,6 +57,9 @@ object BrainHolder {
     /** Models live in the app's external files dir (adb push, see build.gradle.kts pushModel). */
     fun modelDir(context: Context) = File(context.getExternalFilesDir(null), "models")
 
+    /** Set by an app with a screen (Javy) before [start]: ask about unknown proxy certificates (CapClient.askTrust). */
+    @Volatile var askTrust: ((seen: String, pinned: String) -> Unit)? = null
+
     @Synchronized
     fun start(context: Context) {
         if (_brain.value != null || startJob?.isActive == true) return
@@ -87,7 +90,7 @@ object BrainHolder {
             }
             if (!llm.ready) startup += "model not ready: ${llm.name}. Push it: ./gradlew :app-android:pushModel"
             // The same wiring as every host (BrainRuntime): proxy, this Jav's device link (identity in app storage), API.
-            val rt = BrainRuntime.start(config, llm, app.filesDir, File(app.filesDir, "link"), startup)
+            val rt = BrainRuntime.start(config, llm, app.filesDir, File(app.filesDir, "link"), startup, askTrust = askTrust)
             val b = rt.brain
             runtime = rt
             _link.value = rt.link

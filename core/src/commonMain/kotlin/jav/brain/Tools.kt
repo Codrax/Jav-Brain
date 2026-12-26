@@ -77,6 +77,7 @@ object ActionHints {
         "knowledge.remember" to "fact: one short sentence about the owner, third person",
         "ai.tell" to "text: a message for that Jav; it tells the owner there or acts on it",
         "app.settings" to "open this Jav's settings (the settings window / page)",
+        "app.quit" to "close / quit / exit / shut down Javy itself (this assistant app) when the owner tells you to; never for closing other apps",
         "conversation.reset" to "reset / start over / forget or clear this conversation, chat or context (long-term knowledge stays)",
         "knowledge.forget" to "fact: a stored fact the owner explicitly asked to delete (never for 'clear the chat')",
         "window.close" to "match: the app or window to close",

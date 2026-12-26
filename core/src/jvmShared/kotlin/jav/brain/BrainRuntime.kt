@@ -40,6 +40,8 @@ class BrainRuntime private constructor(
             linkDir: File,
             startupLog: List<String> = emptyList(),
             serve: Boolean = true,
+            /** Ask the owner about an unknown / changed proxy certificate (CapClient.askTrust); null = trust on first use. */
+            askTrust: ((seen: String, pinned: String) -> Unit)? = null,
         ): BrainRuntime {
             dataDir.mkdirs()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -47,7 +49,7 @@ class BrainRuntime private constructor(
             val link = if (config.capUrl.isNotBlank()) BrainLink(linkDir, "Jav on ${config.deviceId}", config.capUrl) { brain } else null
             val cap = if (config.capUrl.isNotBlank()) CapClient(config.capUrl, config.capPassword, config.capFingerprint, { fp ->
                 brain.log(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run. Pin it: \"capFingerprint\": \"$fp\"")
-            }, brainId = link?.uuid ?: config.deviceId) else null
+            }, brainId = link?.uuid ?: config.deviceId, askTrust = askTrust) else null
             val cacheFile = File(dataDir, "brain-knowledge.json")
             val fallback = DefaultKnowledge.of(config)
             val knowledge = if (config.knowledgeSync && cap != null) ProxyKnowledge(

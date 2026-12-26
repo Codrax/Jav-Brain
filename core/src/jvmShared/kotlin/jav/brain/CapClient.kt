@@ -35,11 +35,16 @@ class CapClient(
     /** This brain's device uuid on the proxy (BrainLink), for the wake referee. */
     private val brainId: String = "",
     private val brainName: String = "",
+    /**
+     * Apps with a screen (Javy): an unknown or changed certificate is refused (nothing is sent, not the password)
+     * and reported here as (seen, pinned or ""), so the owner can look at it and pin it. Null = trust the first one.
+     */
+    private val askTrust: ((seen: String, pinned: String) -> Unit)? = null,
 ) : DeviceGateway, BrainNetwork {
     private val http = HttpClient(CIO) {
         install(HttpTimeout) { requestTimeoutMillis = 65_000; connectTimeoutMillis = 3_000 }
         expectSuccess = false
-        engine { https { trustManager = PinningTrustManager(fingerprint, onFirstUse) } }
+        engine { https { trustManager = PinningTrustManager(fingerprint, onFirstUse, askTrust) } }
     }
     @Volatile private var token: String? = null
     @Volatile private var tokenExpires = 0L
@@ -155,15 +160,23 @@ class CapClient(
 
 /**
  * The proxy's certificate is self-signed: it's checked against the pinned SHA-256 fingerprint (capFingerprint).
- * Without a pin, the first certificate seen is trusted for the rest of the run (and reported, to be pinned).
+ * Without a pin, the first certificate seen is trusted for the rest of the run (and reported, to be pinned), unless
+ * [ask] is set: then nothing unpinned is trusted, and the owner is asked.
  */
-private class PinningTrustManager(pin: String, private val onFirstUse: (String) -> Unit) : X509TrustManager {
+private class PinningTrustManager(
+    pin: String,
+    private val onFirstUse: (String) -> Unit,
+    private val ask: ((String, String) -> Unit)?,
+) : X509TrustManager {
     @Volatile private var want = pin.uppercase().replace(" ", "")
     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
     override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String?) {
         val got = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded).joinToString(":") { "%02X".format(it) }
-        if (want.isEmpty()) { want = got; onFirstUse(got); return }
-        if (got != want) throw java.security.cert.CertificateException("proxy certificate $got doesn't match the pinned $want")
+        if (want.isEmpty()) {
+            if (ask != null) { ask(got, ""); throw java.security.cert.CertificateException("proxy certificate $got isn't trusted yet: confirm it in the app") }
+            want = got; onFirstUse(got); return
+        }
+        if (got != want) { ask?.invoke(got, want); throw java.security.cert.CertificateException("proxy certificate $got doesn't match the pinned $want") }
     }
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 }

@@ -438,3 +438,27 @@ class AskTest {
         assertEquals("Shakespeare.", withTimeout(5_000) { b.ask("who wrote Hamlet?") })
     }
 }
+
+class QuitGuardTest {
+
+    @Test fun onlyQuitsWhenAskedAboutItself() = runBlocking {
+        var quits = 0
+        val llm = FakeLlm { """{"addressed":true,"reasoning":"x","intent":"close","possible":true,"then":"listen","say":"Closing.","actions":[{"device":"this Jav","action":"app.quit","args":{}}]}""" }
+        val out = FakeOutput()
+        val b = Supervisor(BrainConfig(), llm, { null }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
+        b.appActions = mapOf("app.quit" to { quits++ })
+        b.start()
+        suspend fun say(text: String) {
+            val n = b.turns.value.size
+            b.onEvent(BrainEvent("transcript", "s", text = text))
+            withTimeout(5_000) { while (b.turns.value.size <= n || b.turns.value.first().status != "done") delay(10) }
+        }
+        say("Jav, close kcalc.")
+        assertEquals(0, quits, "another app: blocked")
+        assertTrue(out.said.last().startsWith("I can't close that"))
+        for ((i, t) in listOf("Jav, close yourself.", "Quit Javy", "Jav, shut down.", "Jav, quit.").withIndex()) {
+            say(t)
+            assertEquals(i + 1, quits, t)
+        }
+    }
+}

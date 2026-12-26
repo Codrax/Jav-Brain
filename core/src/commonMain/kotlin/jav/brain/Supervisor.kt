@@ -587,6 +587,13 @@ class Supervisor(
                 else d.copy(actions = kept, say = "I didn't delete anything. Tell me which fact to forget.")
             }
         }
+        // Quitting this app needs words about Jav itself: "Jav, close kcalc" made the 4B quit Javy.
+        if (heard != null && d.actions.any { it.action == "app.quit" } && !QUIT_SELF.containsMatchIn(heard.trim())) {
+            log(LogLevel.WARN, "blocked app.quit: \"$heard\" isn't about Jav itself")
+            val kept = d.actions.filter { it.action != "app.quit" }
+            d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
+                say = if (kept.isEmpty()) "I can't close that: none of your devices here can close it." else d.say)
+        }
         // Not possible = no actions, whatever the model wrote (online models have no grammar), and a plain reason.
         if (d.addressed && !d.possible) {
             if (d.actions.isNotEmpty()) log(LogLevel.WARN, "model said impossible but planned actions: dropped")
@@ -616,6 +623,10 @@ class Supervisor(
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
     private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
+    /** "close yourself", "quit Javy", "Jav, shut down", "Jav, quit." */
+    private val QUIT_SELF = Regex(
+        """\b(yourself|itself|javy)\b|\b(close|quit|exit|shut\s*down|turn\s*off|stop)\s+(jav|jarvis|the assistant)\b|^\W*(jav|jarvis)?\W*(please\s+)?(close|quit|exit|shut\s*down|turn\s*off)\W*(now|please)?\W*$""",
+        RegexOption.IGNORE_CASE)
     private val CLOSE_WORDS = Regex("""\b(close|quit|exit|kill|shut|stop)\b""", RegexOption.IGNORE_CASE)
     private val CLOSING = Regex("""\b(that'?s (all|it)|thanks?\b.*\b(all|it)|thank you\b.*\b(all|it)|bye|goodbye|good night|never ?mind|forget it|stop listening|go to sleep|we'?re done|i'?m done|nothing else|that will be all)\b""", RegexOption.IGNORE_CASE)
     private val CLAIM = Regex("""^\W*(ok(ay)?|sure|alright|got it)?\W*(i'?m |i am |i'll |i will )?(calling|dialing|checking|looking|searching|finding|getting|fetching|reading|showing|trying|try|retrying|opening|turning|sending|texting|locking|playing|starting|launching|setting|switching|closing|muting|unmuting|skipping|pausing|lowering|raising|moving|typing|taking|shutting|rebooting|restarting|installing|copying|writing|creating|deleting)\b""", RegexOption.IGNORE_CASE)
