@@ -86,7 +86,10 @@ class Supervisor(
     /** What the model sees of the conversation: recent exchanges verbatim, older ones compressed (ConversationMemory). */
     private val memory = ConversationMemory { config.historyTurns }
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
-    private val self = DeviceInfo(SELF, "this Jav", "self", true, listOf("conversation"), listOf("conversation.reset"))
+    private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
+        listOf("conversation") + if (appActions.isEmpty()) emptyList() else listOf("app"), listOf("conversation.reset") + appActions.keys)
+    /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings). */
+    @Volatile var appActions: Map<String, suspend () -> Unit> = emptyMap()
     @Volatile private var resetAfterTurn = false
     /** The proxy's devices plus this brain's own actions. */
     private fun allDevices() = listOf(self) + _devices.value
@@ -456,6 +459,11 @@ class Supervisor(
             else -> a0
         }
         if (a.device.equals(self.name, true) || a.device == SELF) {
+            appActions[a.action]?.let { run ->
+                log(LogLevel.INFO, "this Jav: ${a.action}")
+                return try { run(); ActionOutcome(self.name, a.action, true, buildJsonObject { put("done", kotlinx.serialization.json.JsonPrimitive(true)) }) }
+                catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
+            }
             if (a.action != "conversation.reset") return ActionOutcome(self.name, a.action, false, error = "unknown action")
             resetAfterTurn = true   // cleared once this turn is over, the reset exchange included
             return ActionOutcome(self.name, a.action, true, buildJsonObject { put("reset", kotlinx.serialization.json.JsonPrimitive(true)) })
