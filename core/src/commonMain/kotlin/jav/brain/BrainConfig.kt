@@ -79,7 +79,7 @@ data class BrainConfig(
     /** Rounds of "act, look at the results, decide again". */
     val maxActionRounds: Int = 2,
     /** Think → act → read steps per request before it must answer. */
-    val maxSteps: Int = 6,
+    val maxSteps: Int = 15,
     /** Start deciding on the live text as soon as the user stops talking (the final transcript confirms it or restarts). */
     val speculative: Boolean = true,
     /** Web search (the brain's web.search): "duckduckgo" | "wikipedia" | "searxng" | "custom" | "off". */
