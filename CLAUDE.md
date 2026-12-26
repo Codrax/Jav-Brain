@@ -176,9 +176,11 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   Build into a scratch folder instead. `:core:compileKotlinJvm` and Android builds are fine; `:core:jvmTest` is NOT
   (it rewrote core-jvm.jar under a running Javy on 2026-12-26), nor is Jav-DCM's `:core:jvmTest` (Javy loads its jar too).
 - **No model / Proxy Offload** (owner): `model.kind` "none" → Jav says "No model selected…" once per conversation, loads
-  nothing. "offload" + `offloadTo` (a Jav's proxy uuid) → `OffloadLlm`: each model call goes to that Jav's `ai.complete`
-  (system, messages, grammar) through the proxy; hearing, actions and the voice stay local. Javy: Models → No model;
-  Settings → Proxy Offload (after Proxy). The other Jav's prompt cache is evicted by offloaded prompts.
+  nothing. `model.offload`: "none" | "on" (Enabled: every model call goes to another Jav's `ai.complete` through the proxy;
+  this device's model isn't loaded) | "available" (offload while a chosen Jav is online, else this device's model; also
+  when the other Jav fails). `offloadJavs`: the chosen Javs (uuids, pills in Javy's Settings → Proxy Offload; empty = any
+  online Jav; the first online one wins, looked up every 10 s). `OffloadLlm`; hearing, actions and the voice stay local.
+  `ai.complete` always runs the receiving Jav's own model (no chains). The other Jav's prompt cache is evicted.
 - **Files** (owner: "save the pictures in my Downloads", "create a text file" failed): `filesystem.create {path, text}` and
   `filesystem.download {url, to}` are visible (inside home, never overwrite). `url: pictures | picture:N` saves the last
   search's pictures (the model never sees the links). Guards: "look up …" without web.search becomes one (unless contacts /

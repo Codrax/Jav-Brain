@@ -609,13 +609,25 @@ class NoModelAndOffloadTest {
                 return ActionOutcome("", action, true, buildJsonObject { put("text", JsonPrimitive("""{"addressed":true}""")); put("genTokens", JsonPrimitive(5)) })
             }
         }
-        val l = OffloadLlm({ gw }, "pc-uuid", System::currentTimeMillis)
+        val l = OffloadLlm({ gw }, { listOf("pc-uuid") }, null, System::currentTimeMillis)
         var streamed = ""
         val r = l.complete(Prompt("sys", listOf(Msg("user", "hi"))), "root ::= x", 300, 0f) { streamed = it; true }
         assertEquals("""{"addressed":true}""", r.text); assertEquals(r.text, streamed); assertEquals(5, r.genTokens)
         assertEquals("sys", (asked!!["system"] as JsonPrimitive).content)
         assertEquals("root ::= x", (asked!!["grammar"] as JsonPrimitive).content)
-        assertEquals("offloaded to Jav on codrut-desktop", l.name)
+        assertEquals("offloaded to codrut-desktop", l.name)
+    }
+
+    @Test fun ifAvailableUsesThisModelWhenNoJavIsOnline() = runBlocking {
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("pc-uuid", "Jav on codrut-desktop", "brain", false, listOf("ai"), listOf("ai.complete")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome = error("offline: not called")
+        }
+        val here = FakeLlm { """{"addressed":true,"say":"here"}""" }
+        val r = OffloadLlm({ gw }, { emptyList() }, here, System::currentTimeMillis).complete(Prompt("s", listOf(Msg("user", "hi"))), null, 100, 0f)
+        assertTrue("here" in r.text)
+        val none = OffloadLlm({ gw }, { emptyList() }, null, System::currentTimeMillis).complete(Prompt("s", listOf(Msg("user", "hi"))), null, 100, 0f)
+        assertEquals("no Jav to offload to is online", none.error)
     }
 }
 

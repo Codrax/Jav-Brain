@@ -69,14 +69,16 @@ class AiCapability(private val brain: () -> Supervisor?) :
         "ask" to act { a -> result("answer" to b().ask(a.str("text"))) },
         "complete" to act { a ->
             val s = b()
-            if (!s.config.model.loadsLocally && s.config.model.kind != "openai") throw ActionException("${s.config.name} on ${s.config.deviceId} has no model of its own")
+            // Its own model only: never passed on to a third Jav (no loops).
+            val own = (s.llm as? OffloadLlm)?.let { it.local } ?: s.llm.takeIf { s.config.model.kind != "none" }
+                ?: throw ActionException("${s.config.name} on ${s.config.deviceId} has no model of its own")
             val msgs = (a["messages"] as? kotlinx.serialization.json.JsonArray).orEmpty().map { m ->
                 val o = m as kotlinx.serialization.json.JsonObject
                 Msg((o["role"] as kotlinx.serialization.json.JsonPrimitive).content, (o["content"] as kotlinx.serialization.json.JsonPrimitive).content)
             }
             val temp = (a["temperature"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toFloatOrNull() ?: 0f
             s.log(LogLevel.INFO, "model call for another Jav (Proxy Offload)")
-            val r = s.llm.complete(Prompt(a.str("system"), msgs), a.strOrNull("grammar"), a.intOr("maxTokens", 400), temp)
+            val r = own.complete(Prompt(a.str("system"), msgs), a.strOrNull("grammar"), a.intOr("maxTokens", 400), temp)
             r.error?.let { throw ActionException(it) }
             result("text" to r.text, "promptTokens" to r.promptTokens, "promptMs" to r.promptMs, "genTokens" to r.genTokens, "genMs" to r.genMs)
         },

@@ -6,11 +6,16 @@ import kotlinx.serialization.Serializable
 data class ModelConfig(
     /**
      * "local" = llama.cpp on this device (GGUF file); "openai" = any OpenAI-compatible server (Ollama, LM Studio, online APIs);
-     * "none" = no model (owner: Jav answers "No model selected"); "offload" = another Jav's model, through the proxy ([offloadTo]).
+     * "none" = no model (owner: Jav answers "No model selected").
      */
     val kind: String = "local",
-    /** offload: the other Jav, its proxy uuid (or name). */
-    val offloadTo: String = "",
+    /**
+     * Proxy Offload (owner): "none" | "on" (always another Jav's model, this one isn't loaded) | "available" (another
+     * Jav's model while one of [offloadJavs] is online, else this one).
+     */
+    val offload: String = "none",
+    /** The Javs to offload to (proxy uuids), toggled as pills; empty = any online Jav. */
+    val offloadJavs: List<String> = emptyList(),
     /** local: GGUF file, relative to the model folder or absolute. */
     val path: String = "llm/Qwen3.5-2B-Q4_K_M.gguf",
     /** local: context window in tokens (prompt + history + reply). 0 = auto: 16384 on a PC, 8192 on a phone. */
@@ -32,8 +37,8 @@ data class ModelConfig(
     val temperature: Float = 0f,
 )
 
-/** Hosts load a model file only for "local" (none / offload / openai load nothing here). */
-val ModelConfig.loadsLocally: Boolean get() = kind != "none" && kind != "offload" && kind != "openai"
+/** Hosts load a model file only for "local" (no model, an OpenAI server, or always offloading load nothing here). */
+val ModelConfig.loadsLocally: Boolean get() = kind != "none" && kind != "openai" && offload != "on"
 
 @Serializable
 data class BrainConfig(
@@ -90,6 +95,9 @@ data class BrainConfig(
  * overflow now. Only those exact old defaults are raised; anything the owner chose stays.
  */
 fun BrainConfig.upgraded(): BrainConfig = copy(model = model.copy(
+    // kind "offload" (one evening's version) → Proxy Offload "Enabled".
+    kind = if (model.kind == "offload") "local" else model.kind,
+    offload = if (model.kind == "offload") "on" else model.offload,
     contextSize = if (model.contextSize == 4096) 0 else model.contextSize,
     maxTokens = if (model.maxTokens == 256) 400 else model.maxTokens,
 ), outputUrl = outputUrl.ifBlank { DEFAULT_OUTPUT_URL })

@@ -68,9 +68,9 @@ object BrainHolder {
         startJob = scope.launch {
             val config = loadConfig(app)
             val startup = mutableListOf<String>()
-            val llm = when (config.model.kind) {
+            // No model or always offloading: nothing loaded here (BrainRuntime puts the right one in).
+    val llm = if (!config.model.loadsLocally && config.model.kind != "openai") jav.brain.MissingLlm(config.model.kind) else when (config.model.kind) {
                 "openai" -> OpenAiLlm(config.model, System::currentTimeMillis)
-                "none", "offload" -> jav.brain.MissingLlm(config.model.kind)   // BrainRuntime puts the real one in
                 else -> {
                     // The NPU runs Q4_0: prefer that file while the config still names the generic default.
                     val q40 = File(modelDir(app), "llm/Qwen3.5-2B-Q4_0.gguf")
