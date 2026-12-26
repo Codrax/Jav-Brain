@@ -292,7 +292,7 @@ class Supervisor(
     private fun onTranscript(e: BrainEvent) {
         val text = e.text?.trim().orEmpty()
         if (_live.value?.sessionId == e.sessionId) _live.value = null
-        if (isEcho(e.audioStart, e.audioEnd)) { log(LogLevel.DEBUG, "ignored own voice: \"$text\""); return }
+        if (isEcho(e.audioStart, e.audioEnd) || echoText(text)) { log(LogLevel.DEBUG, "ignored own voice: \"$text\""); pending?.takeIf { it.sessionId == e.sessionId }?.let { pending = null; it.final.complete(null) }; return }
         val p = pending
         if (p != null && p.sessionId == e.sessionId) {
             pending = null
@@ -301,6 +301,22 @@ class Supervisor(
         }
         if (text.isEmpty()) return
         inbox.trySend(Utterance(e.sessionId, text, "transcript", e.audioStart, e.audioEnd, e.deviceId).also { it.final.complete(null) })
+    }
+
+    // ---- own words (echo by text: the timing check misses speech that's still playing or a late transcript)
+    private val saidRecently = ArrayDeque<Pair<Long, String>>()
+
+    /** Most of [text]'s words are in what Jav said in the last 45 s: its own voice heard through the speaker. */
+    private fun echoText(text: String): Boolean {
+        val heard = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }
+        if (heard.size < 3) return false   // "yes", "stop it": the owner's
+        val now = clock()
+        val said = synchronized(saidRecently) {
+            while (saidRecently.isNotEmpty() && now - saidRecently.first().first > 45_000) saidRecently.removeFirst()
+            saidRecently.flatMap { it.second.lowercase().split(Regex("[^\\p{L}\\p{N}]+")) }.filter { it.length >= 3 }.toSet()
+        }
+        if (said.isEmpty()) return false
+        return heard.count { it in said }.toDouble() / heard.size >= 0.6
     }
 
     // ---- barge-in (owner: when I start talking it should stop the voice output)
@@ -347,6 +363,9 @@ class Supervisor(
 
     private suspend fun handle(u: Utterance) {
         if (isQuiet(u.sessionId)) { log(LogLevel.DEBUG, "another Jav answers session ${u.sessionId?.take(8)}: ignored \"${u.text}\""); return }
+        // Jav's own words coming back through the speaker (owner: on speaker it told itself what it had read, in a loop).
+        // Also for the live text used when no final transcript comes.
+        if ((u.source == "live" || u.source == "transcript") && echoText(u.text)) { log(LogLevel.INFO, "ignored own voice (words): \"${u.text}\""); return }
         // No model chosen (owner): one short reply per conversation, nothing else.
         if (config.model.kind == "none") {
             val id = nextTurnId++; u.turnId = id
@@ -739,6 +758,7 @@ class Supervisor(
         lastSpokeAt = clock()
         // Until the output reports the end (onSpoke): roughly how long this takes to say, ~2.6 words a second.
         nowSaying = if (talkingNow()) "$nowSaying $text" else text
+        synchronized(saidRecently) { saidRecently.addLast(clock() to text); while (saidRecently.size > 30) saidRecently.removeFirst() }
         sayingUntil = maxOf(sayingUntil, clock()) + 1_500 + text.split(' ').size * 400L
         val d = OutputDirective(nextOutputId++, sessionId, "say", kind, text.trim(), interrupt = false, createdAt = clock())
         _outputs.update { (listOf(d) + it).take(100) }

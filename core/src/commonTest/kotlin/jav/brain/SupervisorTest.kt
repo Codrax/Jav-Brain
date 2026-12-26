@@ -694,3 +694,23 @@ class ClipboardShareTest {
         assertEquals("iVBOR", (sets[0].second["image"] as JsonPrimitive).content)
     }
 }
+
+class EchoLoopTest {
+    @Test fun itsOwnWordsHeardBackAreIgnored() = runBlocking {
+        var calls = 0
+        val llm = FakeLlm { calls++; """{"addressed":true,"say":"The American Shorthair is a friendly, active cat with a round head and a dense coat.","actions":[],"then":"listen"}""" }
+        val b = Supervisor(BrainConfig(), llm, { null }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.input("tell me about the American Shorthair")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        val before = calls
+        // The speaker's sound picked up by the mic and transcribed.
+        b.onEvent(BrainEvent("transcript", "s", text = "The American shorthair is a friendly active cat with a round head"))
+        delay(300)
+        assertEquals(before, calls)
+        // The owner's own new question still goes through.
+        b.onEvent(BrainEvent("transcript", "s", text = "what about the British one, how big do they get"))
+        withTimeout(5_000) { while (calls == before) delay(10) }
+    }
+}
