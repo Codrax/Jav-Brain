@@ -46,14 +46,16 @@ object ActionHints {
 
     /** Workflow edits (owner: the 4B filled a step number with "}}],"): numbers are digits, step text has no brackets. */
     private val wfNum get() = "\"\\\"\" [0-9]{1,3} \"\\\"\""
-    private val wfText get() = "\"\\\"\" ( [^\"\\\\{}\\[\\]\\x7F\\x00-\\x1F] | \"\\\\n\" ){1,600} \"\\\"\""
+    private val wfText get() = "\"\\\"\" ( [^\"\\\\{}\\[\\]\\x7F\\x00-\\x1F] | \"\\\\n\" )+ \"\\\"\""
+    /** Whole-workflow saves may hold steps as they were shown ("run media.key {key: pause} on PC"): braces allowed. */
+    private val wfLines get() = "\"\\\"\" ( [^\"\\\\\\[\\]\\x7F\\x00-\\x1F] | \"\\\\n\" )+ \"\\\"\""
     private val workflowGrammar: Map<String, Map<String, String>> get() = mapOf(
         "workflows.add_step" to mapOf("step" to wfText, "at" to "\"\\\"\" [0-9]{0,3} \"\\\"\""),
         "workflows.change_step" to mapOf("number" to wfNum, "step" to wfText),
         "workflows.remove_step" to mapOf("number" to wfNum),
         "workflows.move_step" to mapOf("from" to wfNum, "to" to wfNum),
-        "workflows.create" to mapOf("steps" to wfText),
-        "workflows.set" to mapOf("steps" to wfText),
+        "workflows.create" to mapOf("steps" to wfLines),
+        "workflows.set" to mapOf("steps" to wfLines),
     )
 
     val stringArgs: Map<String, List<String>> = mapOf(
@@ -62,7 +64,7 @@ object ActionHints {
         "time.wait" to listOf("seconds"), "time.wait_until" to listOf("condition", "check", "device", "every", "max"),
         "workflows.run" to listOf("name"), "workflows.get" to listOf("name"), "workflows.delete" to listOf("name"),
         "workflows.rename" to listOf("name", "to"), "workflows.duplicate" to listOf("name", "to"),
-        "workflows.create" to listOf("name", "steps"), "workflows.set" to listOf("name", "steps"), "workflows.add_step" to listOf("name", "step", "at"),
+        "workflows.create" to listOf("name", "steps"), "workflows.set" to listOf("name", "steps"), "workflows.import" to listOf("path", "name"), "workflows.add_step" to listOf("name", "step", "at"),
         "workflows.change_step" to listOf("name", "number", "step"), "workflows.remove_step" to listOf("name", "number"),
         "workflows.move_step" to listOf("name", "from", "to"), "workflows.export" to listOf("name", "path"),
         "ai.tell" to listOf("text"),
@@ -150,10 +152,11 @@ object ActionHints {
         "workflows.run" to "name: the workflow -> its steps; then do them in order, with your actions, one or more per step. For: run / start / do workflow X, do my X routine",
         "workflows.get" to "name -> its steps, to tell the owner (not to run them)",
         "workflows.create" to "name, steps: one step per line, in the owner's words (e.g. \"Pause the music\nLock the computer\"). For: make a NEW workflow (never for changing one that exists)",
-        "workflows.set" to "name, steps: ALL of its steps, one per line, in order (replaces them). For changing a workflow: workflows.get it first, then set it whole with the change made (add, remove, reorder, reword)",
-        "workflows.add_step" to "name, step: in words, at: its position, 1 = first (empty = at the end)",
-        "workflows.change_step" to "name, number: the step's number, step: the new words",
-        "workflows.remove_step" to "name, number", "workflows.move_step" to "name, from, to: step numbers",
+        "workflows.import" to "path: the file (e.g. an exported .json; on the device the owner talks on), name: a new name (empty = the file's). For: import / load a workflow from a file",
+        "workflows.set" to "name, steps: ALL of its steps, one per line, in order (replaces them). Only to rewrite most of a workflow; for one change use add_step / move_step / remove_step / change_step (they keep every other step exactly)",
+        "workflows.add_step" to "name, step: in words, at: its position, 1 = first (empty = at the end). To add a step to a workflow; the others stay exactly as they are",
+        "workflows.change_step" to "name, number: the step's number, step: the new words. To reword one step",
+        "workflows.remove_step" to "name, number. To remove one step", "workflows.move_step" to "name, from, to: step numbers. To reorder",
         "workflows.rename" to "name, to: the new name. Only when the owner asks to rename it", "workflows.duplicate" to "name, to: the copy's name (empty = \"<name> copy\")",
         "workflows.delete" to "name: only when the owner asks to delete / remove that workflow",
         "workflows.export" to "name, path: where to save it, e.g. ~/Downloads/morning.json (empty = Downloads) -> the saved file. For: export / save a workflow to a file",

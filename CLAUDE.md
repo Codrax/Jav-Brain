@@ -285,5 +285,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   (or what's playing everywhere) and asks the model apart from the conversation, grammar-forced yes / no; up to `max` min.
 - **Workflow edits** (owner's log: asked to add a first step, the 4B tried create on the taken name, renamed the workflow to
   "Wake PC temp", wrote "}}]," as a step number, moved to 0): `workflows.set` is visible (get, then set it whole); step
-  numbers are digits and step text has no brackets in the grammar (`workflowGrammar`); position 0 = 1; a create on a
-  taken name says to use set; `workflows.rename` needs rename words (RENAME_WORDS).
+  numbers are digits and step text has no brackets in the grammar (`workflowGrammar`; whole saves may hold braces);
+  position 0 = 1; a create on a taken name points to the step edits; `workflows.rename` needs rename words (RENAME_WORDS).
+  One change = add_step / move_step / remove_step / change_step (owner: whole rewrites with set turned device actions into
+  words; the server now keeps lines sent back unchanged). Import: the brain reads the file (filesystem.read on the
+  device the owner talks on) and sends its text to workflows.import.

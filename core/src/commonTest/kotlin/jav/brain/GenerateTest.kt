@@ -226,8 +226,8 @@ class WorkflowsTest {
     private class WfGateway : DeviceGateway {
         val calls = mutableListOf<String>()
         override suspend fun devices() = listOf(
-            DeviceInfo("u1", "PC", "linux", true, listOf("media", "filesystem"), listOf("media.key", "filesystem.create")),
-            DeviceInfo("w1", "workflows", "workflows", true, listOf("workflows"), listOf("workflows.run", "workflows.export", "workflows.delete")),
+            DeviceInfo("u1", "PC", "linux", true, listOf("media", "filesystem"), listOf("media.key", "filesystem.create", "filesystem.read")),
+            DeviceInfo("w1", "workflows", "workflows", true, listOf("workflows"), listOf("workflows.run", "workflows.export", "workflows.delete", "workflows.import")),
         )
         override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
             calls += "$action $args"
@@ -238,6 +238,7 @@ class WorkflowsTest {
                                  {"text": "d"}, {"text": "e"}, {"type": "action", "action": "media.key", "args": {"key": "play"}}]}""") as JsonObject)
                 "workflows.export" -> ActionOutcome("workflows", action, true, buildJsonObject {
                     put("name", JsonPrimitive("Morning")); put("file", JsonPrimitive("morning.json")); put("text", JsonPrimitive("{\"name\":\"Morning\"}\n")) })
+                "filesystem.read" -> ActionOutcome("PC", action, true, buildJsonObject { put("text", JsonPrimitive("{\"name\":\"Night\",\"steps\":[]}")) })
                 "filesystem.create" -> ActionOutcome("PC", action, true, buildJsonObject { put("path", JsonPrimitive("/home/me/Downloads/morning.json")) })
                 else -> ActionOutcome("PC", action, true, buildJsonObject { put("done", JsonPrimitive(true)) })
             }
@@ -306,6 +307,20 @@ class WorkflowsTest {
         withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
         assertTrue(gw.calls.any { it.startsWith("filesystem.create") && "~/Downloads/morning.json" in it }, gw.calls.toString())
         assertTrue("/home/me/Downloads/morning.json" in llm.prompts.last().messages.last().content)
+    }
+
+    // Owner: Jav couldn't import a workflow from a file it was told about.
+    @Test fun importReadsTheFile() = runBlocking {
+        val gw = WfGateway()
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Imported.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "workflows", "action": "workflows.import", "args": {"path": "~/Downloads/night.json", "name": ""}}]}"""
+        }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, import the workflow in Downloads night.json")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(gw.calls.any { it.startsWith("filesystem.read") && "night.json" in it }, gw.calls.toString())
+        assertTrue(gw.calls.any { it.startsWith("workflows.import") && "Night" in it && "path" !in it }, gw.calls.toString())
     }
 
     @Test fun deleteNeedsDeleteWords() = runBlocking {

@@ -850,6 +850,22 @@ class Supervisor(
             val fixed = listOf("at", "to", "from", "number").fold(a.args) { o, k ->
                 if ((o[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim() == "0") JsonObject(o + (k to kotlinx.serialization.json.JsonPrimitive("1"))) else o }
             if (fixed != a.args) return act(a.copy(args = fixed))
+            // Import (owner: "Jav couldn't import one even when I told it the file"): the file is read on the device the
+            // owner talks on, then its text goes to the server.
+            if (a.action == "workflows.import" && a.args["text"] == null) {
+                val path = (a.args["path"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (path.isEmpty()) return ActionOutcome(a.device, a.action, false, error = "which file?")
+                refreshDevices(force = false)
+                val here = heardOnNow.ifBlank { config.deviceId }
+                val devs = _devices.value.filter { it.connected && "filesystem.read" in it.actions }
+                val dev = devs.firstOrNull { it.name.equals(here, true) || it.model.equals(here, true) || it.uuid.equals(here, true) }
+                    ?: devs.firstOrNull { it.kind == "computer" } ?: devs.firstOrNull()
+                    ?: return ActionOutcome(a.device, a.action, false, error = "no device here can read files")
+                val read = act(PlannedAction(dev.name, "filesystem.read", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(path)) }))
+                val text = (read.data?.get("text") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                if (!read.ok || text == null) return ActionOutcome(dev.name, a.action, false, error = "couldn't read $path on ${dev.name}: ${read.error ?: "not a text file"}")
+                return act(a.copy(args = JsonObject(a.args - "path" + ("text" to kotlinx.serialization.json.JsonPrimitive(text)))))
+            }
         }
         if (a.device.equals(self.name, true) || a.device == SELF) {
             appActions[a.action]?.let { run ->
@@ -934,7 +950,7 @@ class Supervisor(
         }.copy(device = dev.name)
         log(if (r.ok) LogLevel.INFO else LogLevel.WARN, "${dev.name}: ${a.action}(${a.args}) → ${if (r.ok) "ok" else r.error}")
         if (a.action == "workflows.create" && !r.ok && r.error?.contains("already a workflow") == true)
-            return r.copy(error = r.error + ": to change it, workflows.get it, then workflows.set it with all its steps")
+            return r.copy(error = r.error + ": to change it, use workflows.add_step / move_step / remove_step / change_step on it")
         return if (a.action == "workflows.run" || a.action == "workflows.export") afterWorkflow(a, r) else r
     }
 
