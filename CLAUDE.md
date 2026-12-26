@@ -211,7 +211,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - **Pairing** (owner: the password only once, never stored): `ProxyPairing.pair` logs in with the password and registers
   this Jav's link identity (`linkIdentity`, linkDir/brain.conf) + the app's device control (proxy ≥ 0.1.2). With no
   `capPassword`, CapClient logs in as that device (`deviceKey`, `/auth/device`, proxy ≥ 0.1.3). Configs that still have a
-  password log in with it and re-register in the background as before. Javy: Save & connect → password popup.- **Interrupt** (owner: no interrupting Jav while it works unless you say the wake word; `BrainConfig.interrupt`):
+  password log in with it and re-register in the background as before. Javy: Save & connect → password popup.
+- **Interrupt** (owner: no interrupting Jav while it works unless you say the wake word; `BrainConfig.interrupt`):
   "keyword" (default) | "anytime" | "never". While a request runs or Jav speaks (`busySpans`, judged at the middle of
   the words' audio), words are ignored and never shown as live text unless the setting allows them: "keyword" = a wake
   word heard while busy (not Jav saying its own name) opens it, stops the voice and drops an already answered turn
