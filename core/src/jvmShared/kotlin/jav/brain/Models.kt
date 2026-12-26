@@ -59,7 +59,7 @@ object ModelCatalog {
 data class ModelRow(val entry: ModelEntry, val installed: Boolean, val recommended: Boolean)
 
 /** A download in progress (or failed). */
-data class ModelDownload(val id: String, val done: Long, val total: Long, val error: String? = null) {
+data class ModelDownload(val id: String, val done: Long, val total: Long, val error: String? = null, val bytesPerSec: Long = 0) {
     val fraction: Float get() = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
 }
 
@@ -153,13 +153,18 @@ class ModelStore(val dir: File, private val deviceKind: String) {
                 c.inputStream.use { input ->
                     val buf = ByteArray(1 shl 16)
                     var done = have
-                    var shown = 0L
+                    // Speed over the last ~2 s, shown twice a second.
+                    var markAt = System.nanoTime(); var markBytes = have; var speed = 0L; var shownAt = 0L
                     while (kotlin.coroutines.coroutineContext.isActive) {
                         val n = input.read(buf)
                         if (n < 0) break
                         raf.write(buf, 0, n)
                         done += n
-                        if (done - shown > 4_000_000) { shown = done; _downloads.update { it + (e.id to ModelDownload(e.id, done, total)) } }
+                        val now = System.nanoTime()
+                        if (now - markAt > 2_000_000_000L) {
+                            speed = (done - markBytes) * 1_000_000_000L / (now - markAt); markAt = now; markBytes = done
+                        } else if (speed == 0L && now - markAt > 500_000_000L) speed = (done - markBytes) * 1_000_000_000L / (now - markAt)
+                        if (now - shownAt > 500_000_000L) { shownAt = now; _downloads.update { it + (e.id to ModelDownload(e.id, done, total, bytesPerSec = speed)) } }
                     }
                 }
             }
