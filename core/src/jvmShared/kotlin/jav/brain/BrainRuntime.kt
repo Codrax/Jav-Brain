@@ -87,6 +87,29 @@ class BrainRuntime private constructor(
                 scope.launch { l.engine.logEvents.collect { e -> brain.log(LogLevel.valueOf(e.level.name), "link: ${e.message}") } }
                 l.start()
             }
+            // Self-registration (owner): with the password, this Jav and this app's device control add themselves to
+            // the proxy's cap.conf. Retried until both are in (the proxy may be down, or the device control not up yet).
+            if (cap != null) scope.launch {
+                val done = mutableSetOf<String>()
+                while (true) {
+                    val engines = listOfNotNull(link?.engine, localDevice?.invoke())
+                    for (e in engines) {
+                        val c = e.config.value
+                        if (c.uuid in done) continue
+                        try {
+                            val r = cap.register(c.uuid, c.name, c.key)
+                            done += c.uuid
+                            if (r != "known") {
+                                brain.log(LogLevel.INFO, "registered ${c.name} on the proxy ($r)")
+                                if (!e.linkState.value.connected) { e.stop(); e.start() }   // dial again now
+                            }
+                        } catch (x: kotlinx.coroutines.CancellationException) { throw x
+                        } catch (x: Exception) { brain.log(LogLevel.DEBUG, "can't register ${c.name} yet: ${x.message}") }
+                    }
+                    if (engines.isNotEmpty() && engines.all { it.config.value.uuid in done } && (localDevice == null || localDevice() != null)) break
+                    kotlinx.coroutines.delay(30_000)
+                }
+            }
             if (!llm.ready) brain.log(LogLevel.ERROR, "model not ready: ${llm.name}")
             brain.start()
             if (serve) {

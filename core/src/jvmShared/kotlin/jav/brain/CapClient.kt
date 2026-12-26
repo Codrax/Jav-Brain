@@ -100,6 +100,19 @@ class CapClient(
         WakeVerdict(o["lead"]!!.jsonPrimitive.booleanOrNull == true, o["winnerName"]!!.jsonPrimitive.content, o["claims"]!!.jsonPrimitive.content.toInt())
     }.getOrNull()
 
+    /**
+     * Registers a device of this app on the proxy (owner: having the password is enough): its uuid, name and pairing
+     * key go into cap.conf. Returns "added" | "updated" | "known"; throws if the proxy refuses or is too old.
+     */
+    suspend fun register(uuid: String, name: String, key: String): String {
+        val (st, body) = postJson("/devices/register", buildJsonObject {
+            put("uuid", JsonPrimitive(uuid)); put("name", JsonPrimitive(name)); put("key", JsonPrimitive(key))
+        })
+        if (st == HttpStatusCode.NotFound) error("this proxy can't register devices (update it to 0.1.2 or later)")
+        if (st != HttpStatusCode.OK) error("proxy: $st ${body.take(200)}")
+        return BrainJson.parseToJsonElement(body).jsonObject["result"]?.jsonPrimitive?.content ?: "?"
+    }
+
     private suspend fun getJson(path: String): Pair<HttpStatusCode, String> {
         val t = auth()
         var res = http.get("$base$path") { header("Authorization", "Bearer $t") }

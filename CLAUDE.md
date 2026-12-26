@@ -204,3 +204,5 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - Speaker ID from the VPU (owner vs guest) as an input to `addressed`.
 - Faster generation on the phone (~10 tok/s): try a smaller model just for the addressed check, or ORT/QNN NPU later.
 - `llama_batch_get_one`/`llama_decode` are deprecated in b13709: move to `llama_batch_ext` + `llama_process`.
+- **Self-registration** (owner): with a proxy set, BrainRuntime registers this Jav's link identity and the app's device
+  control (`localDevice`) through `CapClient.register` (proxy ≥ 0.1.2), retrying every 30 s until both are in, then dials again.
