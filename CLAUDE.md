@@ -195,6 +195,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   device control in the same app (Javy) pass `BrainRuntime.start(localDevice = { engine })`; `WithLocalDevice` wraps the
   proxy: no proxy, or devices() fails (5 s) → the device list is this device alone and its actions run in-process
   (`DcmEngine.run`); online, everything goes through the proxy as before. Other devices need the proxy. LocalDeviceTest.
+- **One request at a time** (owner: "a client should not do multiple requests at once": answers flashed, nonsense spoken).
+  New words while a voice turn hasn't answered or acted yet (`Utterance.committed`) cancel it and both become one request
+  (`submitTranscript`); transcripts already queued are merged; no speculative start while such a turn runs. Transcripts
+  from a conversation Jav ended itself are ignored (`closed`). Short phrases Jav said in the last 15 s are its own voice.
 - **Barge-in** (owner: stop the voice when I talk): a wake word while Jav speaks (unless its sentence has its name), or live
   words that share < 30 % of their words with what Jav is saying, send `stop`.
 

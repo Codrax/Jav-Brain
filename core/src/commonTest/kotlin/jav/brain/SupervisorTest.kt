@@ -714,3 +714,50 @@ class EchoLoopTest {
         withTimeout(5_000) { while (calls == before) delay(10) }
     }
 }
+
+/** One request at a time (owner: overlapping turns, answers flashing, nonsense spoken). */
+class OneAtATimeTest {
+    private class SlowLlm : Llm {
+        override val name = "slow"; override val ready = true
+        val seen = mutableListOf<String>()
+        override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean): LlmResult {
+            val last = prompt.messages.last().content
+            synchronized(seen) { seen += last }
+            delay(400)
+            val r = """{"addressed":true,"reasoning":"the owner said something to answer","intent":"chat","possible":true,"then":"listen","say":"Okay.","actions":[]}"""
+            for (i in 1..r.length) if (!onText(r.substring(0, i))) return LlmResult(r.substring(0, i), stopped = true)
+            return LlmResult(r)
+        }
+    }
+
+    private fun brain(llm: Llm, said: MutableList<String>) = Supervisor(BrainConfig(speculative = false), llm, { null },
+        StaticKnowledge(Knowledge(personality = "p")), { null },
+        object : OutputSink { override suspend fun emit(d: OutputDirective) { if (d.type == "say") synchronized(said) { said += d.text } } },
+        { System.currentTimeMillis() }, { "now" })
+
+    @Test fun moreWordsWhileThinkingBecomeOneRequest() = runBlocking {
+        val llm = SlowLlm(); val said = mutableListOf<String>()
+        val b = brain(llm, said); b.start()
+        b.onEvent(BrainEvent("session", "s1", event = "wake"))
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what's the weather"))
+        delay(150)
+        b.onEvent(BrainEvent("transcript", "s1", text = "in Paris tomorrow"))
+        withTimeout(5_000) { while (b.turns.value.none { it.status == "done" }) delay(10) }
+        delay(600)
+        assertEquals(1, b.turns.value.count { it.status == "done" }, b.turns.value.map { it.input to it.status }.toString())
+        assertTrue(b.turns.value.first { it.status == "done" }.input.contains("Paris"))
+        assertTrue(b.turns.value.first { it.status == "done" }.input.contains("weather"))
+        assertEquals(1, said.size, said.toString())
+    }
+
+    @Test fun shortPhraseJavJustSaidIsItsOwnVoice() = runBlocking {
+        val llm = SlowLlm(); val said = mutableListOf<String>()
+        val b = brain(llm, said); b.start()
+        b.input("thanks")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        val n = b.turns.value.size
+        b.onEvent(BrainEvent("transcript", "s1", text = "Okay."))   // its own "Okay." through the speaker
+        delay(800)
+        assertEquals(n, b.turns.value.size)
+    }
+}

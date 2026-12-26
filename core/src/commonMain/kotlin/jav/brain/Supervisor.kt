@@ -137,7 +137,17 @@ class Supervisor(
         /** ai.ask: what this Jav ended up saying. */
         @Volatile var answer: CompletableDeferred<String>? = null
         @Volatile var turnId = 0L
+        /** What was heard in the end (the transcript, when it replaced the live text). */
+        @Volatile var heard: String = text
+        /** Said its answer or ran an action: from here on it's finished, not replaced by newer words. */
+        @Volatile var committed = false
+        val voice get() = source == "live" || source == "transcript"
     }
+
+    /** The utterance being worked on ([current]'s). */
+    @Volatile private var currentU: Utterance? = null
+    /** Conversations Jav itself ended: later transcripts from them are leftovers (its own goodbye, echoes). */
+    private val closed = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
     /** Sessions another brain answers (the proxy's referee): this one stays out of them. */
     private val quiet = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
@@ -167,14 +177,47 @@ class Supervisor(
         return withTimeoutOrNull(120_000) { answer.await() } ?: "(no answer in 2 minutes)"
     }
 
+    private fun merged(a: Utterance, b: Utterance) =
+        Utterance(b.sessionId, "${a.heard.trim().trimEnd('.')}. ${b.text.trim()}", "transcript", a.audioStart ?: b.audioStart, b.audioEnd,
+            b.deviceId.ifBlank { a.deviceId }).also { it.final.complete(null) }
+
+    /**
+     * New words from the owner while Jav still works on the previous ones and hasn't answered or acted yet: that turn
+     * is dropped and both are handled as one request (owner: overlapping turns, answers flashing, nonsense spoken).
+     */
+    private fun submitTranscript(u: Utterance) {
+        val cu = currentU; val job = current
+        if (cu != null && job != null && job.isActive && cu.voice && !cu.committed && cu.sessionId == u.sessionId) {
+            job.cancel()
+            _turns.value.firstOrNull { it.id == cu.turnId }?.let { t -> update(t.id) { it.copy(status = "dropped (more was said)") } }
+            log(LogLevel.INFO, "more was said: \"${u.text}\", deciding on both")
+            inbox.trySend(merged(cu, u))
+            return
+        }
+        inbox.trySend(u)
+    }
+
     fun start() {
         loop = scope.launch {
-            for (u in inbox) {
+            var held: Utterance? = null
+            while (true) {
+                var u = held ?: inbox.receive()
+                held = null
+                // One request at a time (owner: "a client should not do multiple requests at once"): what the owner said
+                // while Jav was busy is one request, not several answered in a row.
+                while (true) {
+                    val r = inbox.tryReceive().getOrNull() ?: break
+                    if (u.source == "transcript" && r.source == "transcript" && r.sessionId == u.sessionId) {
+                        log(LogLevel.INFO, "merged with what came before: \"${r.text}\"")
+                        u = merged(u, r)
+                    } else { held = r; break }
+                }
+                val turnU = u
                 // Each turn in its own job, so the owner can cancel it ([cancel]) without stopping the loop.
                 val job = scope.launch {
                     // A request never hangs (owner: "Jav PC is stuck doing something" for minutes): 3 minutes at most.
                     val ok = kotlinx.coroutines.withTimeoutOrNull(TURN_LIMIT_MS) {
-                        runCatching { handle(u) }.onFailure { if (it !is CancellationException) log(LogLevel.ERROR, "turn failed: ${it.message}") }
+                        runCatching { handle(turnU) }.onFailure { if (it !is CancellationException) log(LogLevel.ERROR, "turn failed: ${it.message}") }
                     }
                     if (ok == null) {
                         log(LogLevel.ERROR, "request took over ${TURN_LIMIT_MS / 1000} s: stopped")
@@ -184,9 +227,11 @@ class Supervisor(
                         say(u.sessionId, "Sorry, that took too long. I stopped it.")
                     }
                 }
+                currentU = u
                 current = job
                 job.join()
                 current = null
+                currentU = null
                 u.answer?.let { a ->
                     val t = _turns.value.firstOrNull { it.id == u.turnId }
                     a.complete(t?.steps?.lastOrNull { it.say.isNotBlank() }?.say ?: t?.decision?.say.orEmpty())
@@ -239,7 +284,8 @@ class Supervisor(
             }
             "speech_end" -> {
                 val l = _live.value
-                if (config.speculative && l != null && l.sessionId == e.sessionId && !l.text.isNullOrBlank() && pending == null) {
+                val busy = currentU?.let { it.voice && !it.committed && it.sessionId == e.sessionId && current?.isActive == true } == true
+                if (config.speculative && l != null && l.sessionId == e.sessionId && !l.text.isNullOrBlank() && pending == null && !busy && e.sessionId !in closed) {
                     val u = Utterance(e.sessionId, l.text.trim(), "live", l.audioStart, l.audioEnd, l.deviceId.ifBlank { e.deviceId })
                     pending = u
                     inbox.trySend(u)
@@ -300,7 +346,8 @@ class Supervisor(
             return
         }
         if (text.isEmpty()) return
-        inbox.trySend(Utterance(e.sessionId, text, "transcript", e.audioStart, e.audioEnd, e.deviceId).also { it.final.complete(null) })
+        if (e.sessionId != null && e.sessionId in closed) { log(LogLevel.DEBUG, "conversation already ended: ignored \"$text\""); return }
+        submitTranscript(Utterance(e.sessionId, text, "transcript", e.audioStart, e.audioEnd, e.deviceId).also { it.final.complete(null) })
     }
 
     // ---- own words (echo by text: the timing check misses speech that's still playing or a late transcript)
@@ -308,9 +355,20 @@ class Supervisor(
 
     /** Most of [text]'s words are in what Jav said in the last 45 s: its own voice heard through the speaker. */
     private fun echoText(text: String): Boolean {
-        val heard = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }
-        if (heard.size < 3) return false   // "yes", "stop it": the owner's
+        val words = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+        val heard = words.filter { it.length >= 3 }
         val now = clock()
+        if (heard.size < 3) {
+            // Short: its own only if Jav said exactly these words in the last 15 s (owner: "You're welcome." heard back
+            // and answered "You're welcome!"). "yes", "stop it" otherwise stay the owner's.
+            if (words.isEmpty()) return false
+            val phrase = words.joinToString(" ")
+            return synchronized(saidRecently) {
+                saidRecently.filter { now - it.first < 15_000 }.any { (_, said) ->
+                    " ${said.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.joinToString(" ")} ".contains(" $phrase ")
+                }
+            }
+        }
         val said = synchronized(saidRecently) {
             while (saidRecently.isNotEmpty() && now - saidRecently.first().first > 45_000) saidRecently.removeFirst()
             saidRecently.flatMap { it.second.lowercase().split(Regex("[^\\p{L}\\p{N}]+")) }.filter { it.length >= 3 }.toSet()
@@ -409,6 +467,7 @@ class Supervisor(
                 else -> {
                     log(LogLevel.INFO, "transcript differs, deciding again: \"$final\"")
                     text = final
+                    u.heard = final
                     update(turnId) { it.copy(input = final, source = "live → transcript") }
                     _state.value = "thinking"
                     attempt = decide(text, emptyList(), early, wakeWord, u.deviceId)
@@ -517,6 +576,7 @@ class Supervisor(
         if (d.then == "end" && !CLOSING.containsMatchIn(text)) log(LogLevel.DEBUG, "model wanted to end the session: kept it open")
         else if (d.then == "end") scope.launch {
             output.awaitIdle(30_000)
+            u.sessionId?.let { sid -> closed += sid; while (closed.size > 50) closed.remove(closed.first()) }
             runCatching { session()?.end() }
             log(LogLevel.DEBUG, "conversation done: ended the session")
         }
@@ -609,6 +669,7 @@ class Supervisor(
     }
 
     private suspend fun act(a0: PlannedAction): ActionOutcome {
+        currentU?.committed = true
         val a = when (a0.action) {
             "knowledge.remember" -> (a0.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
                 ?.let { fact -> a0.copy(args = JsonObject(a0.args + ("fact" to kotlinx.serialization.json.JsonPrimitive(absoluteDates(fact))))) } ?: a0
@@ -754,6 +815,7 @@ class Supervisor(
     }
 
     private suspend fun say(sessionId: String?, text0: String, kind: String = "answer") {
+        if (kind == "answer") currentU?.committed = true
         val text = ownerNotMe(text0)
         lastSpokeAt = clock()
         // Until the output reports the end (onSpoke): roughly how long this takes to say, ~2.6 words a second.
