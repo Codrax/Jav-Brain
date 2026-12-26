@@ -406,6 +406,25 @@ class WorkflowsTest {
         assertTrue(gw.calls.last().startsWith("""ai.tell {"text":"dinner is ready""""), gw.calls.toString())
     }
 
+    // Owner: a copy pill for what a generator made; the model doesn't see the copy field.
+    @Test fun generatedValuesGetACopyPill() = runBlocking {
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = emptyList<DeviceInfo>()
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long) = ActionOutcome("x", action, false, error = "no")
+        }
+        var n = 0
+        val llm = FakeLlm { if (n++ == 0) """{"addressed": true, "then": "continue", "say": "", "actions": [{"device": "this Jav", "action": "random.generate", "args": {"kind": "uuid"}}]}"""
+            else """{"addressed": true, "then": "listen", "say": "Here it is.", "actions": []}""" }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, generate a uuid")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        val pill = b.turns.value.first().suggestions.single { it.kind == "copy" }
+        assertEquals("Copy", pill.text)
+        assertTrue(Regex("^[0-9a-f-]{36}$").matches((pill.args!!["text"] as JsonPrimitive).content), pill.toString())
+        assertTrue(llm.prompts.none { p -> p.messages.any { "\"copy\"" in it.content || "copy:" in it.content } })
+        assertTrue(b.turns.value.first().suggestions.none { it.kind == "save" })
+    }
+
     @Test fun closestWorkflowName() {
         val names = listOf("Wake PC", "Morning routine", "Night")
         assertEquals("Wake PC", closestName("WakeBC", names))

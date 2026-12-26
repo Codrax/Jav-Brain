@@ -713,7 +713,7 @@ class Supervisor(
                 "Look at the results and tell the owner in one short sentence how it went (what failed, if anything). No more actions unless a step clearly needs one.")
             else Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
                 "${r.device} ${r.action}: " + if (r.ok) ((if (r.action == "window.list") windowSummary(r.data) else null)
-                    ?: Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images" - "sites") })).take(2_500) else "FAILED: ${r.error}"
+                    ?: Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images" - "sites" - "copy") })).take(2_500) else "FAILED: ${r.error}"
             }) + (if (added.isEmpty()) "" else "\n" + addedNote(added)) + when {
                 failed.isNotEmpty() -> "\nSomething failed. Try another way if there is one, else tell the owner in one short sentence what didn't work and why."
                 unanswered -> "\nYou haven't told the owner the result yet: answer now, from these results."
@@ -1000,7 +1000,7 @@ class Supervisor(
                                     heard: String, early: (String, String) -> Unit): Pair<String, Boolean> {
         val report = mutableListOf<String>()
         var failed = false
-        fun words(r: ActionOutcome) = if (r.ok) Readable.words(r.data?.let { JsonObject(it - "images" - "sites") }).take(600) else "FAILED: ${r.error}"
+        fun words(r: ActionOutcome) = if (r.ok) Readable.words(r.data?.let { JsonObject(it - "images" - "sites" - "copy") }).take(600) else "FAILED: ${r.error}"
         for ((i, st) in wf.steps.withIndex()) {
             val label = "${i + 1}. ${st.line}"
             val t = clock()
@@ -1085,7 +1085,7 @@ class Supervisor(
         while (clock() - started < maxMin * 60_000) {
             val now = if (check.isEmpty()) { ctxAt = 0; deviceContext(0) ?: "nothing reachable" }
                 else act(PlannedAction(workflowDevice(arg("device"), check), check, JsonObject(emptyMap()))).let { r ->
-                    if (r.ok) Readable.words(r.data?.let { JsonObject(it - "images" - "sites") }).take(1_500) else "the check failed: ${r.error}" }
+                    if (r.ok) Readable.words(r.data?.let { JsonObject(it - "images" - "sites" - "copy") }).take(1_500) else "the check failed: ${r.error}" }
             checks++
             if (conditionHolds(condition, now)) return ActionOutcome(self.name, "time.wait_until", true, buildJsonObject {
                 put("happened", kotlinx.serialization.json.JsonPrimitive(condition))
@@ -1183,6 +1183,8 @@ class Supervisor(
             put("kind", kotlinx.serialization.json.JsonPrimitive(what))
             put("values", kotlinx.serialization.json.JsonPrimitive(values.take(20).joinToString("; ") +
                 if (values.size > 20) " … (${values.size} in all: to keep them all, generate them again with a file)" else ""))
+            // For the Copy pill (owner), every value, one per line; hidden from the model like "sites".
+            put("copy", kotlinx.serialization.json.JsonPrimitive(values.joinToString("\n")))
         })
         refreshDevices(force = false)
         val here = heardOnNow.ifBlank { config.deviceId }
@@ -1845,11 +1847,23 @@ class Supervisor(
                     ((e as? JsonObject)?.let { str(it["url"]) } ?: str(e))?.let(::site) }
             }
         }
+        // Copy pills (owner): what a generator made (password, uuid, name …), copied as is.
+        val copies = outcomes.filter { it.ok && it.action == "random.generate" }.mapNotNull { o ->
+            val text = str(o.data?.get("copy"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val many = '\n' in text
+            val copy = Suggestion(if (many) "Copy all" else "Copy", "copy", args = buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive(text)) })
+            // Save as file (owner: "when needed"): several values, or a long one.
+            val kind = str(o.data?.get("kind"))?.replace(Regex("[^A-Za-z0-9]+"), "-")?.trim('-')?.ifBlank { null } ?: "generated"
+            if (many || text.length > 64) listOf(copy, Suggestion("Save as file", "save", args = buildJsonObject {
+                put("text", kotlinx.serialization.json.JsonPrimitive(text + "\n")); put("name", kotlinx.serialization.json.JsonPrimitive("$kind.txt")) }))
+            else listOf(copy)
+        }.firstOrNull().orEmpty()
         // web.read: the page itself (its url is the action's argument).
         steps.flatMap { it.actions }.filter { it.action == "web.read" }.forEach { a -> str(a.args["url"])?.takeIf { it.startsWith("http") }?.let(::site) }
         val replies = d.replies.map { it.trim() }.filter { it.isNotEmpty() && it.length <= 40 }.distinctBy { it.lowercase() }.take(4)
             .map { Suggestion(it, "reply") }
-        return links.take(3) + replies.take(6 - links.take(3).size)
+        val top = links.take(3) + copies
+        return top + replies.take(6 - top.size)
     }
 
     /** Runs an "action" suggestion pill (open a found file on its device). */

@@ -300,3 +300,6 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   "Tell / ask / send a message to Jav on the computer / PC / phone (to) …" (TELL, TELL_DEVICE) goes straight to that Jav's
   ai.tell (ai.ask for "ask") without the model (the phone's 2B never managed it); no words → "What should I tell it?" and
   the next words within 60 s are the message (`pendingTell`).
+- **Copy / Save as file pills** (owner): random.generate puts every value in the outcome's `copy` (hidden from the model like
+  `sites`); its pills: "Copy" (one value) / "Copy all", plus "Save as file" (`save`, args text + name "<kind>.txt") when there
+  are several values or one is over 64 characters. The app copies / opens its own save dialog.
