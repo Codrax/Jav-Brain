@@ -323,6 +323,20 @@ class WorkflowsTest {
         assertTrue(gw.calls.any { it.startsWith("workflows.import") && "Night" in it && "path" !in it }, gw.calls.toString())
     }
 
+    // Owner's log: with no import action, the 2B "read" https://example.com/wake-pc.json.
+    @Test fun placeholderAddressesAreBlocked() = runBlocking {
+        val gw = WfGateway()
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "", "action": "web.read", "args": {"url": "https://example.com/wake-pc.json"}}]}"""
+        }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, import the workflow wake-pc.json")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(llm.prompts.none { p -> p.messages.any { it.content.contains("example.com") && it.content.startsWith("Results:") } },
+            llm.prompts.last().messages.last().content)
+    }
+
     @Test fun deleteNeedsDeleteWords() = runBlocking {
         val gw = WfGateway()
         val llm = FakeLlm { """{"addressed": true, "say": "Done.", "then": "listen", "actions": [{"device": "workflows", "action": "workflows.delete", "args": {"name": "Morning"}}]}""" }

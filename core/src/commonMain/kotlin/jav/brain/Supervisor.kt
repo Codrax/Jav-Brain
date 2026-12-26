@@ -1357,7 +1357,7 @@ class Supervisor(
     internal fun ownerNotMe(say: String): String {
         val m = MY_NAME.find(say) ?: return say
         val name = m.groupValues[2].trim()
-        if (name.equals(config.name.ifBlank { "Jav" }, true) || name.lowercase() in setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "you device", "youdevy", "you devvy")) return say
+        if (name.equals(config.name.ifBlank { "Jav" }, true) || name.lowercase() in setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "you device", "youdevy", "you devvy", "jamey", "jamy", "jamie", "jay")) return say
         log(LogLevel.WARN, "said the owner's name as its own (\"${m.value}\"): fixed")
         return say.replaceRange(m.range, "Your name is $name")
     }
@@ -1443,6 +1443,11 @@ class Supervisor(
                 else a
             }
             if (fixed != d.actions) d = d.copy(actions = fixed)
+        }
+        // A made-up placeholder address (owner's log: asked to import a workflow, the 2B "read" https://example.com/wake-pc.json).
+        if (heard != null && !heard.contains("example", true) && d.actions.any { it.isPlaceholderWeb() }) {
+            log(LogLevel.WARN, "blocked a placeholder address: " + d.actions.filter { it.isPlaceholderWeb() }.joinToString { "${it.action} ${it.args}" })
+            d = d.copy(actions = d.actions.filterNot { it.isPlaceholderWeb() })
         }
         // Renaming a workflow needs the owner's words for it (owner's log: asked to add a step, the 4B renamed the workflow
         // to "Wake PC temp" to get around a name clash).
@@ -1638,9 +1643,12 @@ class Supervisor(
     private val MY_NAME = Regex("""\b(my name is|my name's|i'?m called|i am called)\s+([\p{Lu}][\p{L}'-]*(?:\s+[\p{Lu}][\p{L}'-]*)?)""", RegexOption.IGNORE_CASE)
     /** filesystem actions whose result "path" is worth a pill (what was made, saved or listed). */
     private val OPENS_PATH = setOf("filesystem.create", "filesystem.append", "filesystem.download", "filesystem.list", "filesystem.mkdir", "filesystem.move", "filesystem.stat")
-    private val OWN_NAME = Regex("""\b(jav|javy|jarvis|jane|janet|janette|jeanette|you ?device|you ?dev+y)\b""", RegexOption.IGNORE_CASE)
-    private val NAMES = setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "youdevy", "devvy", "hey", "yo")
+    private val OWN_NAME = Regex("""\b(jav|javy|jarvis|jane|janet|janette|jeanette|you ?device|you ?dev+y|jamey|jamy|jamie|jay)\b""", RegexOption.IGNORE_CASE)
+    private val NAMES = setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "youdevy", "devvy", "jamey", "jamy", "jamie", "jay", "hey", "yo")
     private val AGAIN = Regex("""\b(again|one more time|once more|another one|redo|repeat( that| it)?|same thing|do it)\b""", RegexOption.IGNORE_CASE)
+    private fun PlannedAction.isPlaceholderWeb() = (action.startsWith("web.") || action == "browser.open" || action == "url.open") &&
+        args.values.any { v -> PLACEHOLDER_URL.containsMatchIn((v as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()) }
+    private val PLACEHOLDER_URL = Regex("""\bexample\.(com|org|net)\b|\byour-?(site|domain|server)\.""", RegexOption.IGNORE_CASE)
     private val RENAME_WORDS = Regex("""\b(rename|re-name|call it|name it|change (its|the) name|new name)\b""", RegexOption.IGNORE_CASE)
     private val FORGET = Regex("""\b(forget|remove|delete|erase)\b""", RegexOption.IGNORE_CASE)
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
@@ -1691,7 +1699,7 @@ class Supervisor(
     private val SEARCH_ASK = Regex("""\b(look (it |that |this )?up|search (the web|online|the internet|for)|google|check online|on the (web|internet))\b""", RegexOption.IGNORE_CASE)
     /** "Jav, look up how tall the Eiffel Tower is." → "how tall the Eiffel Tower is" */
     private fun searchQuery(heard: String): String = heard
-        .replace(Regex("""^\W*(hey\s+|ok\s+)?(jav|javy|jarvis|jav jav|janette|jeanette|janet|jane|you\s*device|you\s*devv?y)\b\W*""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""^\W*(hey\s+|ok\s+)?(jav|javy|jarvis|jav jav|janette|jeanette|janet|jane|you\s*device|you\s*devv?y|jamey|jamy|jamie|jay)\b\W*""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""\b(can you |could you |please |)(look (it |that |this )?up|search (the web|online|the internet)( for)?|search for|google|check online)( for)?\b""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""\b(on the (web|internet)|online)\b""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""\s+"""), " ").trim().trim('.', '?', '!', ',', ' ')

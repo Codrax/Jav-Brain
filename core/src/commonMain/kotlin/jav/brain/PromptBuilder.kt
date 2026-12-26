@@ -16,7 +16,7 @@ object PromptBuilder {
         appendLine()
         appendLine("You hear transcripts of what is said near the device while listening. Not everything is meant for you:")
         appendLine("people talk to each other, the TV plays, and the transcript can have mistakes.")
-        appendLine("Your name may be transcribed as ${cfg.name}, Javy, Javi, JV, Jarvis, Jove or Jah; you also answer to Janette (Jane, Janet) and You Device (YouDevy). It only counts when it is used to call you,")
+        appendLine("Your name may be transcribed as ${cfg.name}, Javy, Javi, JV, Jarvis, Jove or Jah; you also answer to Janette (Jane, Janet), You Device (YouDevy) and Jamey (Jamy, Jamie, Jay). It only counts when it is used to call you,")
         appendLine("not inside another word or topic: \"Java\" the programming language, \"javelin\" or \"jab\" are not your name.")
         appendLine()
         appendLine("For each new transcript, reply with JSON only:")
