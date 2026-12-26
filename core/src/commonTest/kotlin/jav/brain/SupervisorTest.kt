@@ -815,6 +815,19 @@ class OneAtATimeTest {
         assertTrue("Paris" in input && "weather" in input, input)
     }
 
+    @Test fun addInformationGoesToTheRequest() = runBlocking {
+        val said = mutableListOf<String>(); val llm = SlowLlm(ms = 4_000); val b = brain(llm, said, interrupt = "add"); b.start()
+        b.onEvent(BrainEvent("session", "s1", event = "wake"))
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what's the weather"))
+        delay(2_800)
+        b.onEvent(BrainEvent("transcript", "s1", text = "in Paris"))
+        // The request finishes, then one more turn gets the added words, marked as maybe noise.
+        withTimeout(15_000) { while (synchronized(llm.seen) { llm.seen.none { "added while you answered" in it } }) delay(20) }
+        val added = synchronized(llm.seen) { llm.seen.first { "added while you answered" in it } }
+        assertTrue("in Paris" in added && "weather" in added, added)
+        assertEquals(0, b.turns.value.count { it.status.startsWith("dropped") }, "nothing was dropped")
+    }
+
     @Test fun wordsWrittenTogetherHeardApartAreItsOwnVoice() = runBlocking {
         val said = mutableListOf<String>()
         val b = brain(SlowLlm(answer = "Opening WaterFox on your computer."), said, interrupt = "anytime"); b.start()
@@ -824,5 +837,18 @@ class OneAtATimeTest {
         b.onEvent(BrainEvent("transcript", "s1", text = "Opening water fox"))
         delay(800)
         assertEquals(n, b.turns.value.size, b.turns.value.map { it.input }.toString())
+    }
+}
+
+class InputHeatTest {
+    @Test fun theDeviceJustUsedWins() {
+        var now = 1_000_000L
+        val b = Supervisor(BrainConfig(), FakeLlm { "" }, { null }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, { now }, { "now" })
+        val usedNow = b.heat(0.6, inputAt = now - 2_000)
+        val heardBetter = b.heat(0.9, inputAt = null)
+        val usedLongAgo = b.heat(0.9, inputAt = now - 30 * 60_000)
+        assertTrue(usedNow > heardBetter, "$usedNow vs $heardBetter")
+        assertTrue(usedNow > usedLongAgo, "$usedNow vs $usedLongAgo")
     }
 }

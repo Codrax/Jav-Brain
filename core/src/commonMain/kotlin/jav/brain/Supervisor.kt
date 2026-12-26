@@ -235,6 +235,10 @@ class Supervisor(
                 val span = longArrayOf(clock(), Long.MAX_VALUE)
                 synchronized(busySpans) { busySpans.addLast(span); while (busySpans.size > 20) busySpans.removeFirst() }
                 job.join()
+                // Words added after the request's last step ("add"): one more turn decides whether they matter.
+                takeAdded().takeIf { it.isNotEmpty() && !job.isCancelled }?.let { w ->
+                    inbox.trySend(addedUtterance(u.sessionId, w.joinToString(" "), null, null, u.deviceId))
+                }
                 // Busy until its voice is done too (onSpoke moves this to the real end).
                 synchronized(busySpans) { span[1] = maxOf(clock(), sayingUntil) }
                 current = null
@@ -330,10 +334,16 @@ class Supervisor(
      * (0..1) plus up to 1.0 for recency, fading over ~5 minutes since this Jav last answered: a Jav answered a minute
      * ago beats one that heard the word a little better.
      */
-    internal fun heat(score: Double): Double {
-        val since = lastSpokeAt.takeIf { it > 0 }?.let { clock() - it } ?: return score
-        return score + kotlin.math.exp(-since / 300_000.0)
+    internal fun heat(score: Double, inputAt: Long? = null): Double {
+        var h = score
+        lastSpokeAt.takeIf { it > 0 }?.let { h += kotlin.math.exp(-(clock() - it) / 300_000.0) }
+        // The device the owner is using (owner: the latest mouse, keyboard or touch wins): up to 1.5, fading over ~2 min.
+        inputAt?.let { h += 1.5 * kotlin.math.exp(-(clock() - it).coerceAtLeast(0) / 120_000.0) }
+        return h
     }
+
+    /** When the owner last touched this device (mouse, keyboard, touch), epoch ms, from the host app; null = unknown. */
+    @Volatile var lastInput: (suspend () -> Long?)? = null
 
     /** Asks the proxy's referee whether this brain answers the wake word, or another one that heard it too. */
     private fun claimWake(sid: String, score: Double) {
@@ -341,7 +351,11 @@ class Supervisor(
         val verdict = CompletableDeferred<Boolean>()
         verdicts[sid] = verdict
         scope.launch {
-            val v = n.claim(heat(score))
+            val inputAt = runCatching { withTimeoutOrNull(1_000) { lastInput?.invoke() } }.getOrNull()
+            val h = heat(score, inputAt)
+            log(LogLevel.DEBUG, "wake claim: heat ${(h * 100).toInt() / 100.0} (word ${(score * 100).toInt() / 100.0}" +
+                (inputAt?.let { ", last input ${(clock() - it) / 1000} s ago" } ?: "") + ")")
+            val v = n.claim(h)
             if (v == null || v.lead) {
                 if (v != null && v.claims > 1) log(LogLevel.INFO, "${v.claims} Javs heard it: this one answers")
                 verdict.complete(true)
@@ -367,6 +381,14 @@ class Supervisor(
         // Own voice, or words that may not interrupt Jav now: the speculative turn on them is dropped too (an empty
         // final), not answered from the live text (owner: "Opening water fox" heard back opened Waterfox again).
         val ownVoice = isEcho(e.audioStart, e.audioEnd) || echoText(text)
+        // Interrupt "add" (owner: "Add information"): words said while Jav works don't stop it; they go to the request
+        // as more information, and the model decides whether they matter or were background talk.
+        if (!ownVoice && config.interrupt == "add" && text.isNotBlank() && e.sessionId !in quiet && e.sessionId !in closed && !mayHear(e.audioStart, e.audioEnd)) {
+            pending?.takeIf { it.sessionId == e.sessionId }?.let { pending = null; it.final.complete("") }
+            if (current?.isActive == true) { synchronized(addedInfo) { addedInfo += text }; log(LogLevel.INFO, "more information for the request: \"$text\"") }
+            else inbox.trySend(addedUtterance(e.sessionId, text, e.audioStart, e.audioEnd, e.deviceId))
+            return
+        }
         if (ownVoice || !mayHear(e.audioStart, e.audioEnd)) {
             log(LogLevel.DEBUG, if (ownVoice) "ignored own voice: \"$text\"" else "ignored while Jav works (interrupt: ${config.interrupt}): \"$text\"")
             pending?.takeIf { it.sessionId == e.sessionId }?.let { pending = null; it.final.complete("") }
@@ -415,6 +437,21 @@ class Supervisor(
     }
 
     // ---- interrupting Jav while it works (BrainConfig.interrupt)
+    /** Interrupt "add": words heard while the current request runs, for its next step (or one more turn after it). */
+    private val addedInfo = mutableListOf<String>()
+    /** The request being / last worked on, as heard (for "added while you answered …"). */
+    @Volatile private var lastRequest = ""
+
+    private fun takeAdded(): List<String> = synchronized(addedInfo) { addedInfo.toList().also { addedInfo.clear() } }
+
+    private fun addedNote(words: List<String>) = "While you worked, this was also heard: " + words.joinToString(" ") { "\"$it\"" } +
+        ". It may be the owner adding to or correcting the request, or background talk / noise: use it only if it fits the request; otherwise ignore it."
+
+    /** Words added after the request's last step: one more turn, which decides whether they matter (not addressed = noise). */
+    private fun addedUtterance(sid: String?, text: String, a0: Long?, a1: Long?, deviceId: String) =
+        Utterance(sid, "(added while you answered \"${lastRequest.take(200)}\"; maybe more information for it, maybe background talk or noise) $text",
+            "transcript", a0, a1, deviceId).also { it.final.complete(null) }
+
     /** When Jav worked on a request: [start, end] epoch ms, end = MAX while it still runs; speaking extends it. */
     private val busySpans = ArrayDeque<LongArray>()
     /** Wake words heard while Jav worked (not its own name): from each one on, the owner's words count. */
@@ -504,6 +541,7 @@ class Supervisor(
         val turnId = nextTurnId++
         u.turnId = turnId
         record(Turn(turnId, u.sessionId, text, u.source, "thinking", startedAt = t0))
+        if (u.voice || u.source == "manual") lastRequest = text
         _state.value = "thinking"
         runCatching { session()?.extend(config.thinkExtendMs) }
 
@@ -598,7 +636,7 @@ class Supervisor(
             stepStart = clock()
             val res = Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
                 "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images") }).take(700) else "FAILED: ${r.error}"
-            }) + when {
+            }) + takeAdded().let { w -> if (w.isEmpty()) "" else "\n" + addedNote(w) } + when {
                 failed.isNotEmpty() -> "\nSomething failed. Try another way if there is one, else tell the owner in one short sentence what didn't work and why."
                 unanswered -> "\nYou haven't told the owner the result yet: answer now, from these results."
                 else -> "\nNext step, or the final answer."
@@ -749,14 +787,16 @@ class Supervisor(
                 catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
             }
             if (a.action == "web.search" || a.action == "web.read") {
-                val arg = (a.args[if (a.action == "web.search") "query" else "url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
-                log(LogLevel.INFO, "${a.action}: $arg")
+                val raw = (a.args[if (a.action == "web.search") "query" else "url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                // "Search Wikipedia for …": that engine for this search; the settings' engine otherwise.
+                val (engine, arg) = if (a.action == "web.search") WebSearch.namedEngine(raw, lastRequest, config) else null to raw
+                log(LogLevel.INFO, "${a.action}: $arg" + (engine?.let { " (on $it)" } ?: ""))
                 return try {
                     if (a.action == "web.read") ActionOutcome(self.name, a.action, true, buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive(web.read(arg))) })
                     else kotlinx.coroutines.coroutineScope {
                         // Pictures alongside (owner: a row of images under the answer); the model never sees them.
-                        val pics = async { web.images(arg) }
-                        val text = web.searchText(arg)
+                        val pics = async { web.images(arg, engine = engine) }
+                        val text = web.searchText(arg, engine)
                         val imgs = pics.await()
                         if (imgs.isNotEmpty()) lastPictures = imgs
                         ActionOutcome(self.name, a.action, true, buildJsonObject {

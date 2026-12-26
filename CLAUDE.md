@@ -232,3 +232,9 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   that refuses gives its meta description, else an error telling the model to read another result or use the snippets.
   Still refused: AccuWeather (Ktor sends no Accept-Encoding), NYT, IMDb, Reddit.
 
+- Interrupt **"add"** (owner: "Add information"): words heard while Jav works don't stop it; they go to the next step's
+  results ("While you worked, this was also heard: … use it only if it fits"), or after the last step become one more turn
+  marked "(added while you answered …; maybe noise)". Named search engine: "search Wikipedia / DuckDuckGo / SearXNG for …"
+  uses that engine for that search (`WebSearch.namedEngine`). Wake referee: + up to 1.5 for the device used last (mouse,
+  keyboard, touch), fading over ~2 min (`lastInput` from the host: PC = ext_idle_notifier_v1 Wayland client, phone =
+  Shizuku `dumpsys power` lastUserActivityTime, else screen on and unlocked).

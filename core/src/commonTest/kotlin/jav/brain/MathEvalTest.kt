@@ -76,4 +76,12 @@ class MathEvalTest {
         delay(200)
         assertTrue(said == listOf("9 plus 10 is 19."), said.toString())
     }
+
+    @Test fun namedSearchEngine() {
+        val c = BrainConfig()
+        assertEquals("wikipedia" to "black holes", WebSearch.namedEngine("black holes", "search Wikipedia for black holes", c))
+        assertEquals("duckduckgo" to "rust 1.90 release", WebSearch.namedEngine("rust 1.90 release on DuckDuckGo", "", c))
+        assertEquals(null to "black holes", WebSearch.namedEngine("black holes", "look up black holes", c))
+        assertEquals(null to "black holes", WebSearch.namedEngine("black holes on searxng", "", c))   // no SearXNG set up
+    }
 }

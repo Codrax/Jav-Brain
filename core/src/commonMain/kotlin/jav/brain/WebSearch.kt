@@ -37,8 +37,8 @@ class WebSearch(private val config: () -> BrainConfig) {
      * (it refuses quickly, like its web search), SearXNG's images category, else / on refusal Wikipedia's page images.
      * Never throws: no pictures is fine.
      */
-    suspend fun images(query: String, limit: Int = 8): List<ImageHit> {
-        val c = config()
+    suspend fun images(query: String, limit: Int = 8, engine: String? = null): List<ImageHit> {
+        val c = config().let { if (engine != null) it.copy(searchEngine = engine) else it }
         val q = query.trim().encodeURLParameter()
         suspend fun wiki(): List<ImageHit> {
             val o = BrainJson.parseToJsonElement(get("https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=${limit + 4}" +
@@ -95,10 +95,10 @@ class WebSearch(private val config: () -> BrainConfig) {
     private class Blocked : IllegalStateException("the search site is refusing automated searches for now")
 
     /** What the model reads: results, or Wikipedia's when DuckDuckGo blocks for a while (said so). */
-    suspend fun searchText(query: String): String = try {
-        WebSearch.render(search(query))
+    suspend fun searchText(query: String, engine: String? = null): String = try {
+        WebSearch.render(search(query, engine = engine))
     } catch (e: Blocked) {
-        if (config().searchEngine !in setOf("duckduckgo", "")) throw e
+        if ((engine ?: config().searchEngine) !in setOf("duckduckgo", "")) throw e
         "(DuckDuckGo is refusing searches for a minute; Wikipedia instead)\n" + WebSearch.render(search(query, engine = "wikipedia"))
     }
 
@@ -197,6 +197,24 @@ class WebSearch(private val config: () -> BrainConfig) {
     }
 
     companion object {
+        private val NAMED = Regex("""\s*\b(?:(?:on|in|using|with|from|via|through)\s+)?(wikipedia|wiki|duck\s*duck\s*go|ddg|searx(?:ng)?|searchx)\b\s*""", RegexOption.IGNORE_CASE)
+
+        /**
+         * An engine the owner named for this search (owner: "search Wikipedia for …"), found in [query] or in what they
+         * said, and the query without it: ("wikipedia", "black holes"). Null engine = the default from the settings.
+         */
+        fun namedEngine(query: String, heard: String, c: BrainConfig): Pair<String?, String> {
+            val m = NAMED.find(query) ?: NAMED.find(heard)
+            val engine = when (m?.groupValues?.get(1)?.lowercase()?.replace(Regex("\\s+"), "")) {
+                null -> null
+                "wikipedia", "wiki" -> "wikipedia"
+                "duckduckgo", "ddg" -> "duckduckgo"
+                else -> if (c.searchUrl.isNotBlank()) "searxng" else null
+            }
+            val q = NAMED.replace(query, " ").replace(Regex("^\\s*(search|look up|find)\\s+(for\\s+)?", RegexOption.IGNORE_CASE), "").replace(Regex("\\s+"), " ").trim()
+            return engine to q.ifBlank { query }
+        }
+
         private val DDG_LINK = Regex("""class="result__a" href="([^"]*)"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
         private val DDG_SNIPPET = Regex("""class="result__snippet"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
 

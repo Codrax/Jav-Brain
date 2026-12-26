@@ -44,6 +44,8 @@ class BrainRuntime private constructor(
             askTrust: ((seen: String, pinned: String) -> Unit)? = null,
             /** This device's own device control in the same app (Javy): its actions work with no proxy (offline). */
             localDevice: (() -> jav.dcm.DcmEngine?)? = null,
+            /** When the owner last used this device (mouse, keyboard, touch), epoch ms: the wake referee prefers it. */
+            lastInput: (suspend () -> Long?)? = null,
         ): BrainRuntime {
             dataDir.mkdirs()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -82,6 +84,7 @@ class BrainRuntime private constructor(
             brain = Supervisor(config, llm, { devices }, knowledge, { server?.sessionControl }, output, System::currentTimeMillis,
                 { LocalDateTime.now().format(fmt) }, FileDigestCache(File(dataDir, "brain-knowledge-digest.json")),
                 { RelativeDates.resolve(it) }, network = { cap }, selfUuid = { link?.uuid })
+            brain.lastInput = lastInput
             startupLog.forEach { brain.log(LogLevel.DEBUG, it) }
             link?.let { l ->
                 brain.log(LogLevel.INFO, "this Jav on the proxy: ${l.uuid} (capability ai)" + if (l.created) ". New: add it to cap.conf:\n" + l.pairing else "")

@@ -61,6 +61,8 @@ object BrainHolder {
     /** Set by an app with a screen (Javy) before [start]: ask about unknown proxy certificates (CapClient.askTrust). */
     /** The app's own device control (Javy): this device's actions work without a proxy. */
     @Volatile var localDevice: (() -> jav.dcm.DcmEngine?)? = null
+    /** When the owner last touched this phone (epoch ms), for the wake referee; set by the app. */
+    @Volatile var lastInput: (suspend () -> Long?)? = null
     @Volatile var askTrust: ((seen: String, pinned: String) -> Unit)? = null
 
     @Synchronized
@@ -97,7 +99,7 @@ object BrainHolder {
             }
             if (!llm.ready && config.model.loadsLocally) startup += "model not ready: ${llm.name}. Push it: ./gradlew :app-android:pushModel"
             // The same wiring as every host (BrainRuntime): proxy, this Jav's device link (identity in app storage), API.
-            val rt = BrainRuntime.start(config, llm, app.filesDir, File(app.filesDir, "link"), startup, askTrust = askTrust, localDevice = localDevice)
+            val rt = BrainRuntime.start(config, llm, app.filesDir, File(app.filesDir, "link"), startup, askTrust = askTrust, localDevice = localDevice, lastInput = lastInput)
             val b = rt.brain
             runtime = rt
             _link.value = rt.link

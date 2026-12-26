@@ -90,7 +90,8 @@ data class BrainConfig(
     val unloadAfterMin: Int = 0,
     /**
      * Talking while Jav works (thinks, acts or speaks): "keyword" = only after the wake word (owner's default),
-     * "anytime" = any words stop the voice and join the request, "never" = Jav finishes first. Words that may not
+     * "anytime" = any words stop the voice and join the request, "add" = words go to the running request as more
+     * information (the model decides whether they matter), "never" = Jav finishes first. Words that may not
      * interrupt are ignored and never shown as live text.
      */
     val interrupt: String = "keyword",
