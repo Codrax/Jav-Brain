@@ -283,3 +283,7 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - **Waiting** (owner, with the calculators): `time.wait {seconds}` (≤ 1 h; "2 minutes", "1m30s" read) and
   `time.wait_until {condition, check?, device?, every?, max?}` on "this Jav": every `every` s (default 10) it reads `check`
   (or what's playing everywhere) and asks the model apart from the conversation, grammar-forced yes / no; up to `max` min.
+- **Workflow edits** (owner's log: asked to add a first step, the 4B tried create on the taken name, renamed the workflow to
+  "Wake PC temp", wrote "}}]," as a step number, moved to 0): `workflows.set` is visible (get, then set it whole); step
+  numbers are digits and step text has no brackets in the grammar (`workflowGrammar`); position 0 = 1; a create on a
+  taken name says to use set; `workflows.rename` needs rename words (RENAME_WORDS).

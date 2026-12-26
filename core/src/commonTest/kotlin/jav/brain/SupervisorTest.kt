@@ -245,6 +245,15 @@ class ReasonedDecisionTest {
         assertTrue(DecisionParser.earlyNotAddressed("""{"addressed": false"""))
     }
 
+    // Owner's log: the 4B wrote "}}]," as a step number. Numbers are digits, step text has no brackets.
+    @Test fun workflowEditsAreConstrained() {
+        val g = PromptBuilder.grammar(listOf(DeviceInfo("w", "workflows", "workflows", true, listOf("workflows"),
+            listOf("workflows.change_step", "workflows.set", "workflows.add_step"))))
+        val change = g.lines().first { "workflows.change_step" in it && "::=" in it }
+        assertTrue("[0-9]{1,3}" in change && """[^"\\{}\[\]""" in change, change)
+        assertTrue(g.lines().any { "workflows.set" in it && "::=" in it }, "set is visible")
+    }
+
     @Test fun grammarHasNoActionsWhenImpossible() {
         val g = PromptBuilder.grammar(listOf(DeviceInfo("p", "Phone", "android", true, listOf("launch"), listOf("launch.app"))))
         val cannot = g.lines().first { it.startsWith("cannot ::=") }

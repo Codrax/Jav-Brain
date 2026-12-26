@@ -845,6 +845,12 @@ class Supervisor(
             "ai.tell" -> a0.copy(args = JsonObject(a0.args + ("from" to kotlinx.serialization.json.JsonPrimitive("Jav on ${config.deviceId}"))))
             else -> a0
         }
+        if (a.action.startsWith("workflows.")) {
+            // Position 0 = the first (the 4B counted from 0); create on a taken name says what to use instead.
+            val fixed = listOf("at", "to", "from", "number").fold(a.args) { o, k ->
+                if ((o[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim() == "0") JsonObject(o + (k to kotlinx.serialization.json.JsonPrimitive("1"))) else o }
+            if (fixed != a.args) return act(a.copy(args = fixed))
+        }
         if (a.device.equals(self.name, true) || a.device == SELF) {
             appActions[a.action]?.let { run ->
                 log(LogLevel.INFO, "this Jav: ${a.action}")
@@ -927,6 +933,8 @@ class Supervisor(
             ActionOutcome(dev.name, a.action, false, error = e.message)
         }.copy(device = dev.name)
         log(if (r.ok) LogLevel.INFO else LogLevel.WARN, "${dev.name}: ${a.action}(${a.args}) → ${if (r.ok) "ok" else r.error}")
+        if (a.action == "workflows.create" && !r.ok && r.error?.contains("already a workflow") == true)
+            return r.copy(error = r.error + ": to change it, workflows.get it, then workflows.set it with all its steps")
         return if (a.action == "workflows.run" || a.action == "workflows.export") afterWorkflow(a, r) else r
     }
 
@@ -1420,6 +1428,12 @@ class Supervisor(
             }
             if (fixed != d.actions) d = d.copy(actions = fixed)
         }
+        // Renaming a workflow needs the owner's words for it (owner's log: asked to add a step, the 4B renamed the workflow
+        // to "Wake PC temp" to get around a name clash).
+        if (heard != null && d.actions.any { it.action == "workflows.rename" } && !RENAME_WORDS.containsMatchIn(heard)) {
+            log(LogLevel.WARN, "blocked workflows.rename: no rename words in \"$heard\"")
+            d = d.copy(actions = d.actions.filter { it.action != "workflows.rename" })
+        }
         // Deleting a workflow needs the owner's delete words (owner: the AI may delete workflows, when asked).
         if (heard != null && d.actions.any { it.action == "workflows.delete" } && !DELETE_WORDS.containsMatchIn(heard)) {
             log(LogLevel.WARN, "blocked workflows.delete: no delete words in \"$heard\"")
@@ -1611,6 +1625,7 @@ class Supervisor(
     private val OWN_NAME = Regex("""\b(jav|javy|jarvis|jane|janet|janette|jeanette|you ?device|you ?dev+y)\b""", RegexOption.IGNORE_CASE)
     private val NAMES = setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "youdevy", "devvy", "hey", "yo")
     private val AGAIN = Regex("""\b(again|one more time|once more|another one|redo|repeat( that| it)?|same thing|do it)\b""", RegexOption.IGNORE_CASE)
+    private val RENAME_WORDS = Regex("""\b(rename|re-name|call it|name it|change (its|the) name|new name)\b""", RegexOption.IGNORE_CASE)
     private val FORGET = Regex("""\b(forget|remove|delete|erase)\b""", RegexOption.IGNORE_CASE)
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
