@@ -317,6 +317,7 @@ class Supervisor(
             // "Calling Alex." on words that ask for nothing ("thanks") may be a copied action that dropRepeats removes:
             // wait for the checked decision instead of saying it early.
             if (CLAIM.containsMatchIn(s) && !COMMAND.containsMatchIn(text) && !AGAIN.containsMatchIn(text)) return@early
+            if (YOUR_NAME.containsMatchIn(text)) return@early   // checked first (who-is-who mix-ups)
             saidEarly = s; scope.launch { say(u.sessionId, s, kind) }
         }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
@@ -531,7 +532,8 @@ class Supervisor(
         return synchronized(wakes) { wakes.any { it in (from - 500)..(to + 1_500) } }
     }
 
-    private suspend fun say(sessionId: String?, text: String, kind: String = "answer") {
+    private suspend fun say(sessionId: String?, text0: String, kind: String = "answer") {
+        val text = ownerNotMe(text0)
         lastSpokeAt = clock()
         val d = OutputDirective(nextOutputId++, sessionId, "say", kind, text.trim(), interrupt = false, createdAt = clock())
         _outputs.update { (listOf(d) + it).take(100) }
@@ -606,6 +608,18 @@ class Supervisor(
 
     private fun addHistory(vararg m: Msg) = memory.add(*m)
 
+    /**
+     * Small models mix up who is who when they read a fact about the owner aloud: asked "what's my name?" the 2B said
+     * "My name is Codrut". "My name is X" / "I'm called X" with X not Jav's own name becomes "Your name is X".
+     */
+    internal fun ownerNotMe(say: String): String {
+        val m = MY_NAME.find(say) ?: return say
+        val name = m.groupValues[2].trim()
+        if (name.equals(config.name.ifBlank { "Jav" }, true) || name.lowercase() in setOf("jav", "javy", "jarvis")) return say
+        log(LogLevel.WARN, "said the owner's name as its own (\"${m.value}\"): fixed")
+        return say.replaceRange(m.range, "Your name is $name")
+    }
+
     /** The actions the last answered turn ran: a small model copies them into the next answer (owner's bug: "thank
      *  you" after "call Alex" called Alex again). */
     private class Done(val action: PlannedAction, val heard: String, val at: Long)
@@ -664,6 +678,11 @@ class Supervisor(
             }
         }
         if (heard != null && !afterResults) d = dropRepeats(d, heard)
+        // "What's your name?" is about Jav: an answer without Jav's name gave the owner's name (2B).
+        if (heard != null && d.addressed && YOUR_NAME.containsMatchIn(heard)) {
+            val me = config.name.ifBlank { "Jav" }
+            if (!d.say.contains(me, true)) { log(LogLevel.WARN, "asked its own name, said \"${d.say}\": fixed"); d = d.copy(say = "I'm $me.") }
+        }
         // Quitting this app needs words about Jav itself: "Jav, close kcalc" made the 4B quit Javy.
         if (heard != null && d.actions.any { it.action == "app.quit" } && !QUIT_SELF.containsMatchIn(heard.trim())) {
             log(LogLevel.WARN, "blocked app.quit: \"$heard\" isn't about Jav itself")
@@ -698,6 +717,8 @@ class Supervisor(
 
     /** Words that ask for something to be done (not "thanks", not a question). */
     private val COMMAND = Regex("""\b(call|dial|ring|phone|text|message|send|tell|play|pause|resume|stop|skip|next|previous|open|launch|start|close|quit|exit|kill|shut|turn|switch|set|mute|unmute|lock|unlock|volume|louder|quieter|remind|remember|forget|search|find|show|take|install|uninstall|restart|reboot|copy|type|press|hook|connect)\b""", RegexOption.IGNORE_CASE)
+    private val YOUR_NAME = Regex("""\b(what'?s|what is|tell me) your name\b|\bwho are you\b|\bwhat are you called\b""", RegexOption.IGNORE_CASE)
+    private val MY_NAME = Regex("""\b(my name is|my name's|i'?m called|i am called)\s+([\p{Lu}][\p{L}'-]*(?:\s+[\p{Lu}][\p{L}'-]*)?)""", RegexOption.IGNORE_CASE)
     private val NAMES = setOf("jav", "javy", "jarvis", "hey", "yo")
     private val AGAIN = Regex("""\b(again|one more time|once more|another one|redo|repeat( that| it)?|same thing|do it)\b""", RegexOption.IGNORE_CASE)
     private val FORGET = Regex("""\b(forget|remove|delete|erase)\b""", RegexOption.IGNORE_CASE)

@@ -541,3 +541,34 @@ class RepeatTest {
         assertTrue(out.said.drop(said).none { it == "Calling Alex." }, "the claim goes with the action")
     }
 }
+
+class OwnerNotMeTest {
+    @Test fun ownersNameIsNotJavs() {
+        val b = Supervisor(BrainConfig(), FakeLlm { "" }, { null }, StaticKnowledge(Knowledge(personality = "p")), { null }, FakeOutput(), { 0L }, { "now" })
+        assertEquals("Your name is Codrut.", b.ownerNotMe("My name is Codrut."))
+        assertEquals("Sure! Your name is Codrut Pop.", b.ownerNotMe("Sure! My name is Codrut Pop."))
+        assertEquals("My name is Jav.", b.ownerNotMe("My name is Jav."))
+        assertEquals("I'm Jav, your assistant.", b.ownerNotMe("I'm Jav, your assistant."))
+        assertEquals("Your name is Codrut.", b.ownerNotMe("Your name is Codrut."))
+    }
+}
+
+class WhoIsWhoTest {
+    /** Owner's bug (2B on the phone): "what's my name?" → "My name is Codrut"; "what's your name?" → "My name is Codrut". */
+    @Test fun ownerAndJavAreNotMixedUp() = runBlocking {
+        val out = FakeOutput()
+        val b = Supervisor(BrainConfig(), FakeLlm { """{"addressed":true,"reasoning":"x","intent":"name","possible":true,"then":"listen","say":"My name is Codrut.","actions":[]}""" },
+            { null }, StaticKnowledge(Knowledge(personality = "p", facts = listOf("The owner's name is Codrut."))), { null }, out, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        suspend fun say(text: String) {
+            val n = b.turns.value.size
+            b.onEvent(BrainEvent("transcript", "s", text = text))
+            withTimeout(5_000) { while (b.turns.value.size <= n || b.turns.value.first().status != "done") delay(10) }
+        }
+        say("Jav, what's my name?")
+        assertEquals("Your name is Codrut.", out.said.last())
+        say("Jav, what's your name?")
+        assertEquals("I'm Jav.", out.said.last())
+        assertTrue(out.said.none { it.startsWith("My name is Codrut") })
+    }
+}

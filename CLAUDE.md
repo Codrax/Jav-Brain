@@ -141,6 +141,12 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   questions), unless they say "again / one more time", or share a word with the action, its args or the request that
   ran it. A "Calling…" say on such words isn't spoken early. Bench: 2B and 4B, call → thanks → question → thanks: no repeats.
 
+- **Who is who** (owner: the 2B said "My name is Codrut" when asked "what's my name?", and "Codrut" for "what's your
+  name?"). Prompt: in transcripts I/my = the owner, you/your = Jav; in Jav's words the reverse; facts are about the
+  owner. Code: "My name is X" (X not Jav) → "Your name is X" (`ownerNotMe`); "what's your name / who are you" answered
+  without Jav's name → "I'm Jav." (and not spoken early). Bench with test facts: 4B right on all 7; 2B still wrote
+  "My name is Codrut" for "what's your name?" (the code fixes it).
+
 ## Next
 - Output module (port 7750?): Jav's own voice, done the owner's way. It should POST `/output/spoke` for echo suppression.
 - Knowledge & personality sync server (links to the proxy as a peer with a `knowledge` capability, `knowledge.get {hash}`).

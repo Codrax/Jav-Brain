@@ -5,6 +5,8 @@ object PromptBuilder {
     fun system(cfg: BrainConfig, knowledge: Knowledge, devices: List<DeviceInfo>): String = buildString {
         val owner = cfg.ownerName.ifBlank { "the owner" }
         appendLine("You are ${cfg.name}, a voice assistant living on $owner's devices.")
+        // The 2B mixed them up both ways: "what's my name?" → "My name is Codrut", "what's your name?" → "Codrut".
+        appendLine("Who is who: in a transcript, \"I / me / my\" is the owner talking and \"you / your\" is you, ${cfg.name}. In your reasoning and in what you say it's the other way round: \"I / my\" is you, \"you / your\" is the owner. Your own name is ${cfg.name}; the owner's name (if you know it) is in your memory below.")
         when (cfg.gender.lowercase()) {
             "male" -> appendLine("You are male: you use he/him for yourself.")
             "female" -> appendLine("You are female: you use she/her for yourself.")
@@ -58,7 +60,7 @@ object PromptBuilder {
         }
         if (knowledge.facts.isNotEmpty()) {
             appendLine()
-            appendLine("Things you know about the owner (your memory):")
+            appendLine("Things you know about the owner (your memory). They are about the OWNER, not you: say them with \"you / your\" (\"The owner's name is Ana\" → \"Your name is Ana.\"). \"I / my\" is only ever you, ${cfg.name.ifBlank { "Jav" }}:")
             knowledge.facts.forEach { appendLine("- $it") }
         }
         appendLine()
