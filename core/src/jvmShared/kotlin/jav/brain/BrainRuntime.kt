@@ -42,6 +42,8 @@ class BrainRuntime private constructor(
             serve: Boolean = true,
             /** Ask the owner about an unknown / changed proxy certificate (CapClient.askTrust); null = trust on first use. */
             askTrust: ((seen: String, pinned: String) -> Unit)? = null,
+            /** This device's own device control in the same app (Javy): its actions work with no proxy (offline). */
+            localDevice: (() -> jav.dcm.DcmEngine?)? = null,
         ): BrainRuntime {
             dataDir.mkdirs()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -75,7 +77,8 @@ class BrainRuntime private constructor(
                 else -> emptyList()
             }) { brain.log(LogLevel.WARN, it) }
             val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
-            brain = Supervisor(config, llm, { cap }, knowledge, { server?.sessionControl }, output, System::currentTimeMillis,
+            val devices: DeviceGateway? = if (localDevice != null) WithLocalDevice({ cap }, localDevice) { brain.log(LogLevel.INFO, it) } else cap
+            brain = Supervisor(config, llm, { devices }, knowledge, { server?.sessionControl }, output, System::currentTimeMillis,
                 { LocalDateTime.now().format(fmt) }, FileDigestCache(File(dataDir, "brain-knowledge-digest.json")),
                 { RelativeDates.resolve(it) }, network = { cap }, selfUuid = { link?.uuid })
             startupLog.forEach { brain.log(LogLevel.DEBUG, it) }

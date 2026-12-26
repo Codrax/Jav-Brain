@@ -191,6 +191,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - **Own words by text** (owner: on speaker Jav told itself what it had read, in a loop): a transcript or live text with ≥ 3
   words of which ≥ 60 % are in what Jav said in the last 45 s is its own voice and ignored (`echoText`), on top of the
   timing check (`isEcho`, which misses speech still playing). The phone's mic also cancels echo now (voice activation).
+- **Offline** (owner: "even with no proxy, Javy should simulate the local device as a connected device"): hosts with
+  device control in the same app (Javy) pass `BrainRuntime.start(localDevice = { engine })`; `WithLocalDevice` wraps the
+  proxy: no proxy, or devices() fails (5 s) → the device list is this device alone and its actions run in-process
+  (`DcmEngine.run`); online, everything goes through the proxy as before. Other devices need the proxy. LocalDeviceTest.
 - **Barge-in** (owner: stop the voice when I talk): a wake word while Jav speaks (unless its sentence has its name), or live
   words that share < 30 % of their words with what Jav is saying, send `stop`.
 
