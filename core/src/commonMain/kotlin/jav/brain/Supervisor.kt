@@ -1017,7 +1017,9 @@ class Supervisor(
                 val next = decide(null, listOf(msg), early)
                 val nd = next.decision ?: run { report += "$label → the model gave no answer"; failed = true; null } ?: break
                 addHistory(msg, Msg("assistant", compact(nd)))
-                val d = guard(nd.copy(addressed = true), afterResults = true, heard = heard, heardOn = u.deviceId)
+                // The step is the owner's own words (owner: "I'd need you to ask me to run a command" on a step that
+                // runs a script); commands are fine in a step of their workflow.
+                val d = guard(nd.copy(addressed = true), afterResults = true, heard = "$heard\n${st.line}", heardOn = u.deviceId, ownerStep = true)
                 val results = d.actions.map { act(it) }
                 outcomes += results
                 failed = failed || results.any { !it.ok }
@@ -1417,7 +1419,7 @@ class Supervisor(
      * Small models sometimes say "Calling 0712…" with no action at all. Catch claims of doing something that
      * aren't backed by an action, and say the truth instead. Also: nothing to wait for without actions.
      */
-    private fun guard(d0: Decision, afterResults: Boolean = false, heard: String? = null, heardOn: String = ""): Decision {
+    private fun guard(d0: Decision, afterResults: Boolean = false, heard: String? = null, heardOn: String = "", ownerStep: Boolean = false): Decision {
         var d = d0
         // "Be quiet for 10 minutes" is app.quiet, not app.mute (owner: the countdown never showed; a small model muted
         // instead): a time said with a mute becomes the quiet timer.
@@ -1562,7 +1564,7 @@ class Supervisor(
             d = d.copy(say = "")
         // The command line only when the owner asks to run a command (a 4B once improvised a shell command for a call), and
         // ending a program only with a word for it.
-        if (heard != null && d.actions.any { it.action == "terminal.run" || it.action == "process.run" } && !TERMINAL_WORDS.containsMatchIn(heard)) {
+        if (heard != null && !ownerStep && d.actions.any { it.action == "terminal.run" || it.action == "process.run" } && !TERMINAL_WORDS.containsMatchIn(heard)) {
             log(LogLevel.WARN, "blocked terminal.run: \"$heard\" doesn't ask to run a command")
             val kept = d.actions.filter { it.action != "terminal.run" && it.action != "process.run" }
             d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
