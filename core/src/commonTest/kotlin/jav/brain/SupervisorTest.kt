@@ -34,7 +34,7 @@ private class FakeGateway : DeviceGateway {
 
 private class FakeOutput : OutputSink {
     val said = mutableListOf<String>()
-    override suspend fun emit(d: OutputDirective) { said += d.text }
+    override suspend fun emit(d: OutputDirective) { if (d.type == "say") said += d.text }
 }
 
 class SupervisorTest {

@@ -59,7 +59,13 @@ class BrainRuntime private constructor(
                 { brain.log(LogLevel.INFO, it) },
             ) else StaticKnowledge(fallback)
             var server: BrainServer? = null
-            val output = MultiOutput(if (config.outputUrl.isNotBlank()) listOf(HttpOutput(config.outputUrl)) else emptyList()) { brain.log(LogLevel.WARN, it) }
+            // Jav's voice: a socket kept open (ws://, Jav-Output), or POSTs (http://, older outputs).
+            val voice = config.outputUrl.trim()
+            val output = MultiOutput(when {
+                voice.startsWith("ws") -> listOf(OutputLink(scope, voice, System::currentTimeMillis, { s, e -> brain.onSpoke(s, e) }, { l, m -> brain.log(l, m) }))
+                voice.isNotBlank() -> listOf(HttpOutput(voice))
+                else -> emptyList()
+            }) { brain.log(LogLevel.WARN, it) }
             val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
             brain = Supervisor(config, llm, { cap }, knowledge, { server?.sessionControl }, output, System::currentTimeMillis,
                 { LocalDateTime.now().format(fmt) }, FileDigestCache(File(dataDir, "brain-knowledge-digest.json")),

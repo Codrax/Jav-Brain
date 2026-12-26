@@ -54,8 +54,9 @@ data class BrainConfig(
     val knowledgeSync: Boolean = true,
     /** How long a prompt waits for the hash check before going on with the copy it has. */
     val knowledgeTimeoutMs: Long = 800,
-    /** Output module: POSTs every "say" directive here. Empty = only the debug UI and /outputs. */
-    val outputUrl: String = "",
+    /** Jav's voice (Jav-Output): ws://… = a WebSocket kept open (say / stop out, speaking / spoke back), http://… = POST
+     *  each directive. Empty = only the debug UI and /outputs. */
+    val outputUrl: String = DEFAULT_OUTPUT_URL,
     /** Keep the VA session open this long while thinking / acting. */
     val thinkExtendMs: Long = 20_000,
     /** Conversation turns kept per session (older ones are dropped from the prompt). */
@@ -83,7 +84,10 @@ data class BrainConfig(
 fun BrainConfig.upgraded(): BrainConfig = copy(model = model.copy(
     contextSize = if (model.contextSize == 4096) 0 else model.contextSize,
     maxTokens = if (model.maxTokens == 256) 400 else model.maxTokens,
-))
+), outputUrl = outputUrl.ifBlank { DEFAULT_OUTPUT_URL })
+
+/** The voice on the same device (Jav-Output, port 7750). */
+const val DEFAULT_OUTPUT_URL = "ws://127.0.0.1:7750/brain"
 
 /** The context size this device uses when the config says 0 (auto). */
 fun BrainConfig.withContext(auto: Int): BrainConfig = if (model.contextSize > 0) this else copy(model = model.copy(contextSize = auto))

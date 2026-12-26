@@ -119,6 +119,8 @@ class Supervisor(
         pending = null
         _live.value = null
         current?.cancel()
+        // And the voice goes quiet.
+        scope.launch { runCatching { output.emit(OutputDirective(0, sid, type = "stop", interrupt = true, createdAt = clock())) } }
         _turns.value.firstOrNull()?.let { t ->
             if (t.status != "done" && t.status != "error" && t.status != "not for me" && !t.status.startsWith("dropped"))
                 update(t.id) { it.copy(status = "dropped (cancelled)") }
