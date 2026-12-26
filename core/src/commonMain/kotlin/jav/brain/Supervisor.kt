@@ -91,7 +91,9 @@ class Supervisor(
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
         listOf("conversation", "math", "units", "random", "time") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
         listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until", "jobs.list") + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
-            (if (llm.canSee) listOf("screen.look") else emptyList()) + appActions.keys)
+            (if (llm.canSee) listOf("screen.look") else emptyList()) + (if (localKnowledge != null) listOf("knowledge.remember", "knowledge.forget") else emptyList()) + appActions.keys)
+    /** Memory and personality on this device (owner: no proxy set → still remember, locally). Javy's Customize edits it. */
+    val localKnowledge: WritableKnowledge? get() = knowledge as? WritableKnowledge
     /** This Jav as a device (its own actions: math.calc, weather.get, time.wait…), for the app's workflow editor. */
     fun selfDevice(): DeviceInfo = self
     private val webOn get() = config.searchEngine != "off"
@@ -964,6 +966,21 @@ class Supervisor(
                 put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
             })
             if (a.action == "jobs.list") return jobsList()
+            if (a.action == "knowledge.remember" || a.action == "knowledge.forget") {
+                val k = localKnowledge ?: return ActionOutcome(self.name, a.action, false, error = "no memory on this device")
+                val text = (a.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                return try {
+                    if (a.action == "knowledge.remember") {
+                        val added = k.remember(text)
+                        log(LogLevel.INFO, "remembered locally: $text")
+                        ActionOutcome(self.name, a.action, true, buildJsonObject { put("remembered", kotlinx.serialization.json.JsonPrimitive(added)); put("already", kotlinx.serialization.json.JsonPrimitive(!added)) })
+                    } else {
+                        val gone = k.forget(text)
+                        if (gone.isEmpty()) ActionOutcome(self.name, a.action, false, error = "no fact matches \"$text\"")
+                        else ActionOutcome(self.name, a.action, true, buildJsonObject { put("forgot", kotlinx.serialization.json.JsonArray(gone.map { kotlinx.serialization.json.JsonPrimitive(it) })) })
+                    }
+                } catch (e: IllegalArgumentException) { ActionOutcome(self.name, a.action, false, error = e.message ?: "bad fact") }
+            }
             if (a.action != "conversation.reset") return ActionOutcome(self.name, a.action, false, error = "unknown action")
             resetAfterTurn = true   // cleared once this turn is over, the reset exchange included
             return ActionOutcome(self.name, a.action, true, buildJsonObject { put("reset", kotlinx.serialization.json.JsonPrimitive(true)) })

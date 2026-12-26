@@ -62,7 +62,8 @@ class BrainRuntime private constructor(
                 runCatching { BrainJson.decodeFromString(Knowledge.serializer(), cacheFile.readText()).copy(source = "cache") }.getOrNull(),
                 fallback, { k -> runCatching { cacheFile.writeText(BrainJson.encodeToString(Knowledge.serializer(), k)) } },
                 { brain.log(LogLevel.INFO, it) },
-            ) else StaticKnowledge(fallback)
+            ) else if (cap == null) LocalKnowledge(File(dataDir, "knowledge"), fallback)   // owner: no proxy → memory on this device
+            else StaticKnowledge(fallback)
             var server: BrainServer? = null
             // No model / Proxy Offload (owner): nothing loaded here; offload calls another Jav's model through the proxy.
             val llm = when {

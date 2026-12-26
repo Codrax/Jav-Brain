@@ -325,3 +325,7 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   page…" and stopped). Guard: browser.open with no words for the browser (open, show me, go to, visit, browser…) becomes
   "this Jav" web.read and the turn continues; hint + prompt rule say so. A page with text but no file links that talks about
   downloads also goes through the headless browser (Fabric's button is built by script: fabric-installer-2.0.1.jar).
+- **Memory without a proxy** (owner: "if no proxy server is defined, Javy should still be able to use memory, just local
+  only. Same for personality"): no `capUrl` → `LocalKnowledge` (jvmShared): `personality.txt` + `facts.txt` in
+  `<dataDir>/knowledge/`, the knowledge server's format; "this Jav" gets knowledge.remember / forget (`WritableKnowledge`,
+  `Supervisor.localKnowledge`, which Javy's Customize page edits). With a proxy, the knowledge server as before.

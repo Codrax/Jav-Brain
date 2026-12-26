@@ -33,6 +33,14 @@ interface KnowledgeSource {
     val description: String
 }
 
+/** Knowledge kept on this device (no proxy): the brain remembers and forgets in it itself, as "this Jav". */
+interface WritableKnowledge : KnowledgeSource {
+    fun snapshot(): Knowledge
+    fun remember(fact: String): Boolean
+    fun forget(text: String): List<String>
+    fun set(personality: String?, facts: List<String>?)
+}
+
 class StaticKnowledge(private val k: Knowledge) : KnowledgeSource {
     override suspend fun current() = k
     override val description = "built-in personality"
