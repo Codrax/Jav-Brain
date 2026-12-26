@@ -30,6 +30,19 @@ data class DeviceInfo(
 object ActionHints {
     /** Arguments with a fixed set of values: the grammar allows exactly these (a small model invents others). */
     /** Arguments that must be exactly these string keys, in this order (the device also takes others). */
+    /**
+     * GBNF for some string args instead of any text (the 4B filled empty ones with "}}],"): random.generate's count is
+     * digits, its kind one of [Generate.KINDS], length and chars short plain words.
+     */
+    val argGrammar: Map<String, Map<String, String>> = mapOf(
+        "random.generate" to mapOf(
+            "kind" to "( " + Generate.KINDS.joinToString(" | ") { "\"\\\"$it\\\"\"" } + " )",
+            "count" to "\"\\\"\" [0-9]{0,4} \"\\\"\"",
+            "length" to "\"\\\"\" [0-9a-z -]{0,16} \"\\\"\"",
+            "chars" to "\"\\\"\" [a-z ,]{0,48} \"\\\"\"",
+        ),
+    )
+
     val stringArgs: Map<String, List<String>> = mapOf(
         "launch.app" to listOf("name"),
         "knowledge.remember" to listOf("fact"),
@@ -41,12 +54,14 @@ object ActionHints {
         "android-message.send" to listOf("to", "text"),
         "filesystem.move" to listOf("from", "to"),
         "filesystem.create" to listOf("path", "text"),
+        "filesystem.append" to listOf("path", "text"),
         "filesystem.download" to listOf("url", "to"),
         "web.search" to listOf("query"),
         "desktops.switch" to listOf("to"),
         "screen.look" to listOf("device", "question"),
         "web.read" to listOf("url"),
         "math.calc" to listOf("expression"),
+        "random.generate" to listOf("kind", "count", "length", "chars", "file"),
         "weather.get" to listOf("place"),
         "filesystem.search" to listOf("query", "path"),
         "terminal.run" to listOf("command"),
@@ -67,6 +82,7 @@ object ActionHints {
         "terminal.run" to "command: one shell command line, exactly what the owner asked to run -> its output. Only when the owner asks to run a command / use the terminal; never sudo",
         "process.end" to "name: the program to end, every process of it (e.g. steam, waterfox). For: kill / terminate / force quit / end a program that's stuck; to just close it, window.close",
         "units.convert" to "value: the number, from: its unit, to: the unit wanted, e.g. 26.2, miles, km / 100, fahrenheit, celsius / 5, cups, ml -> the converted value. Length, weight, volume, temperature, speed, area, time, data, energy, pressure, power (not money)",
+        "random.generate" to "kind: password, uuid, text, number, pin, name, first name, last name, city, country, place, language, color, word, coin or dice; count: how many (empty = 1); length: characters for password / text / pin, or a number's range (1-100); chars: for password / text, the kinds named, as words: lowercase, uppercase, numbers, symbols ('letters and numbers' = 'lowercase, uppercase, numbers'; 'uppercase and symbols' = 'uppercase, symbols'; empty = all four); file: a path to save them, one per line (e.g. ~/Documents/passwords.txt), empty = just tell them -> the values. Never make these up yourself",
         "math.calc" to "expression: the calculation, e.g. 17*23, (4+5)/3, sqrt(2), 15% * 80, 2^10, 5!, sin(30) (degrees) -> the exact result. Use it for every calculation; never work out numbers yourself",
         "notify.show" to "title?, text",
         "browser.open" to "url: a web page",
@@ -80,11 +96,12 @@ object ActionHints {
         "media.volume" to "one of: level 0-100 | change ±% (a bit = 10) | mute true|false|toggle",
         "torch.set" to "on",
         "process.run" to "command",
-        "process.list" to "", "process.kill" to "pid",
-        "filesystem.list" to "path", "filesystem.read" to "path", "filesystem.write" to "path, text",
-        "filesystem.stat" to "path", "filesystem.mkdir" to "path", "filesystem.delete" to "path",
+        "process.list" to "-> running programs with pids", "process.kill" to "pid: from process.list (to end a program by name: process.end)",
+        "filesystem.list" to "path", "filesystem.read" to "path", "filesystem.write" to "path, text: REPLACES the whole file with text (to add a line: filesystem.append; to change part of it: filesystem.read, then write it all back changed)",
+        "filesystem.stat" to "path", "filesystem.mkdir" to "path", "filesystem.delete" to "path, recursive?: true to delete a folder with what's in it. Only when the owner asks to delete / remove that file or folder",
         "screenshot.take" to "", "screenshot.save" to "take a screenshot and save it -> the file's path",
         "filesystem.move" to "from, to: full paths (~ = home); to may be a folder. Use paths from filesystem.list, never invented ones",
+        "filesystem.append" to "path: an existing text file (~ = home), text: what to add at its end, on a new line. For: add / append / write something to / put this in that file. A new file: filesystem.create",
         "filesystem.create" to "path: a new file, e.g. ~/Downloads/notes.txt (~ = home), text: what's in it. For: make / write / create a (text) file",
         "filesystem.download" to "url: a web link, or pictures (every picture of the last search) or picture:N (one of them), to: a folder, e.g. ~/Downloads. For: save / download those images, that page, this file",
         "web.search" to "query: search the web for facts you don't know or anything that changes (news, who won, prices, scores, recent events) -> titles, snippets, links. Your memory is out of date for these: search",
@@ -92,7 +109,7 @@ object ActionHints {
         "screen.look" to "device: whose screen (the one the owner is on unless they name another), question: what to find out -> what's on that screen now. For what's on my screen / read this / what does this error say / what am I looking at",
         "devices.capabilities" to "everything each device can do; check it before saying you can't do something",
         "input.text" to "text", "input.key" to "key e.g. ctrl+s", "input.tap" to "x, y",
-        "window.list" to "", "window.focus" to "match",
+        "window.list" to "-> every open window: app, title, minimized, desktop. For: what's open, close all my windows (list first, then window.close each app that's visible)", "window.focus" to "match",
         "window.desktop" to "match: the app or window (this = the active one), to: a desktop number (1 = first), its name, next or previous. For: move / send a window to another desktop",
         "window.minimize" to "match", "window.maximize" to "match", "window.geometry" to "match, x?, y?, width?, height?",
         "desktops.list" to "-> the virtual desktops and which one is shown",
@@ -128,14 +145,21 @@ object ActionHints {
         "info.get", "media.info", "android-contacts.search", "android-message.list", "clipboard.get",
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",
-        "usage.get", "math.calc", "units.convert", "weather.get", "exchange.convert", "filesystem.search", "terminal.run",
+        "usage.get", "math.calc", "random.generate", "units.convert", "weather.get", "exchange.convert", "filesystem.search", "terminal.run",
     )
 
+    /**
+     * Never offered to the model (owner: "stop hiding so much stuff from the brain"; "process.kill, filesystem.delete and
+     * filesystem.write too": those are visible, guarded by the owner's words in Supervisor.guard): a raw shell (terminal.run
+     * does that, guarded), packages, services, installing, plus plumbing that
+     * isn't for asking (screenshot.take's raw image: screenshot.save / screen.look; the knowledge file itself, already in
+     * the prompt; ai.complete, the model offload). Everything that only reads is visible.
+     */
     val hidden = setOf(
-        "filesystem.read", "screenshot.take", "process.list", "services.list", "window.list", "launch.list",
-        "process.run", "process.kill", "filesystem.delete", "filesystem.write", "android-install.apk",
+        "screenshot.take",
+        "process.run", "android-install.apk",
         "packages.install", "packages.remove", "packages.upgrade", "services.control",
-        "knowledge.get", "knowledge.list", "knowledge.set", "ai.ask", "ai.info", "ai.complete",
+        "knowledge.get", "knowledge.list", "knowledge.set", "ai.complete",
     )
 
     fun describe(action: String) = action + "(" + (args[action] ?: "") + ")"

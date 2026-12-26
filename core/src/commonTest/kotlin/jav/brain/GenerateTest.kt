@@ -1,0 +1,156 @@
+package jav.brain
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class GenerateTest {
+    @Test fun passwordsHaveEveryKindAskedFor() {
+        repeat(50) {
+            val p = Generate.generate("password", length = "20").single()
+            assertEquals(20, p.length)
+            assertTrue(p.any { it.isLowerCase() } && p.any { it.isUpperCase() } && p.any { it.isDigit() } && p.any { !it.isLetterOrDigit() }, p)
+        }
+        val lower = Generate.generate("random string", 5, "12", "lowercase and numbers")
+        assertEquals(5, lower.size)
+        assertTrue(lower.all { s -> s.length == 12 && s.all { it.isLowerCase() || it.isDigit() } && s.any { it.isDigit() } }, lower.toString())
+        assertTrue(Generate.generate("text", 3, "8", "uppercase").all { s -> s.all { it.isUpperCase() } })
+        assertTrue(Generate.generate("password", 100).toSet().size == 100, "no repeats")
+    }
+
+    @Test fun uuidsNumbersAndWords() {
+        val u = Generate.generate("UUIDs", 3)
+        assertTrue(u.all { Regex("""^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$""").matches(it) }, u.toString())
+        assertTrue(Generate.generate("number", 200, "5-10").all { it.toInt() in 5..10 })
+        assertTrue(Generate.generate("number", 200, "between 1 and 3").map { it.toInt() }.toSet() == setOf(1, 2, 3))
+        assertEquals(6, Generate.generate("pin", length = "6").single().length)
+        assertTrue(Generate.generate("names", 10).all { ' ' in it })
+        assertEquals("language", Generate.normalize("random languages"))
+        assertEquals("place", Generate.normalize("locations"))
+        assertEquals("last name", Generate.normalize("surnames"))
+        assertFailsWith<Generate.GenerateException> { Generate.generate("airplane") }
+    }
+
+    private class FileGateway : DeviceGateway {
+        val files = mutableMapOf<String, String>()
+        override suspend fun devices() = listOf(DeviceInfo("u1", "PC", "linux", true, listOf("filesystem"), listOf("filesystem.create", "launch.open")))
+        override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+            val path = (args["path"] as JsonPrimitive).contentOrNull!!
+            files[path] = (args["text"] as JsonPrimitive).contentOrNull!!
+            return ActionOutcome("PC", action, true, buildJsonObject { put("path", JsonPrimitive(path.replace("~", "/home/me"))) })
+        }
+    }
+
+    // Owner: "if I ask it to do it 100 times and write each one as a line in a file, it should be able to do that".
+    @Test fun aHundredPasswordsInAFile() = runBlocking {
+        val gw = FileGateway()
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Saved them.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "this Jav", "action": "random.generate", "args": {"kind": "password", "count": "100", "length": "16", "chars": "", "file": "~/passwords.txt"}}]}"""
+        }
+        val b = Supervisor(BrainConfig(speculative = false), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
+        b.start(); b.input("Jav, make 100 passwords and put them in passwords.txt in my home folder")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        val lines = gw.files.getValue("~/passwords.txt").trimEnd().lines()
+        assertEquals(100, lines.size); assertTrue(lines.all { it.length == 16 })
+        val results = llm.prompts.last().messages.last().content
+        assertTrue("100 lines in /home/me/passwords.txt" in results, results)
+        assertTrue(b.turns.value.first().suggestions.any { it.kind == "action" && it.text == "passwords.txt" }, b.turns.value.first().suggestions.toString())
+    }
+
+    // The 4B made the passwords and a separate empty file: the file goes to random.generate.
+    @Test fun aSeparateCreateBecomesTheGeneratorsFile() = runBlocking {
+        val gw = FileGateway()
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Saved them.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "this Jav", "action": "random.generate", "args": {"kind": "password", "count": "100", "length": "12", "chars": "", "file": ""}}, {"device": "PC", "action": "filesystem.create", "args": {"path": "~/Downloads/pw.txt", "text": ""}}]}"""
+        }
+        val b = Supervisor(BrainConfig(speculative = false), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
+        b.start(); b.input("Jav, make 100 passwords and write them to pw.txt in Downloads")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(100, gw.files.getValue("~/Downloads/pw.txt").trimEnd().lines().size)
+        assertEquals(1, gw.files.size)
+    }
+}
+
+class CloseAllWindowsTest {
+    private class WinGateway : DeviceGateway {
+        val calls = mutableListOf<String>()
+        override suspend fun devices() = listOf(DeviceInfo("u1", "PC", "linux", true, listOf("window"), listOf("window.list", "window.close")))
+        override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+            calls += "$action $args"
+            return if (action == "window.list") ActionOutcome("PC", action, true, kotlinx.serialization.json.Json.parseToJsonElement(
+                """{"current": 1, "windows": [{"app": "kate", "title": "notes.txt", "desktops": [1], "minimized": false},
+                    {"app": "firefox", "title": "News", "desktops": [1], "minimized": false},
+                    {"app": "dolphin", "title": "Home", "desktops": [2], "minimized": false}]}""") as JsonObject)
+            else ActionOutcome("PC", action, true, buildJsonObject { put("closed", JsonPrimitive(1)) })
+        }
+    }
+
+    // Owner: "when I say close all my windows it should get all the visible ones then close them".
+    @Test fun closeAllListsFirst() = runBlocking {
+        val gw = WinGateway()
+        val llm = FakeLlm { p ->
+            val last = p.messages.last().content
+            when {
+                last.startsWith("Results:") && "kate" in last -> """{"addressed": true, "say": "Closed them.", "then": "listen", "actions": [{"device": "PC", "action": "window.close", "args": {"match": "kate"}}, {"device": "PC", "action": "window.close", "args": {"match": "firefox"}}]}"""
+                last.startsWith("Results:") -> """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}"""
+                else -> """{"addressed": true, "say": "", "then": "listen", "actions": [{"device": "PC", "action": "window.close", "args": {"match": "all"}}]}"""
+            }
+        }
+        val b = Supervisor(BrainConfig(speculative = false), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
+        b.start(); b.input("Jav, close all my windows")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(gw.calls.first().startsWith("window.list"), gw.calls.toString())
+        assertTrue(gw.calls.none { "\"all\"" in it }, gw.calls.toString())
+        val seen = llm.prompts.map { it.messages.last().content }.first { it.startsWith("Results:") }
+        assertTrue("Visible: kate: notes.txt; firefox: News. Not visible: dolphin: Home (desktop 2)" in seen, seen)
+        assertEquals(listOf("window.close {\"match\":\"kate\"}", "window.close {\"match\":\"firefox\"}"), gw.calls.drop(1))
+    }
+}
+
+class DestructiveGuardTest {
+    private class Gw : DeviceGateway {
+        val calls = mutableListOf<String>()
+        override suspend fun devices() = listOf(DeviceInfo("u1", "PC", "linux", true, listOf("filesystem", "process"), listOf("filesystem.delete", "filesystem.write", "process.kill")))
+        override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+            calls += "$action $args"; return ActionOutcome("PC", action, true, buildJsonObject { put("ok", JsonPrimitive(true)) })
+        }
+    }
+
+    private fun run(heard: String, action: String, args: String): List<String> = runBlocking {
+        val gw = Gw()
+        val llm = FakeLlm { p -> if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "Okay.", "then": "continue", "actions": [{"device": "PC", "action": "$action", "args": $args}]}""" }
+        val b = Supervisor(BrainConfig(speculative = false), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
+        b.start(); b.input(heard)
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        gw.calls
+    }
+
+    @Test fun deleteNeedsTheWordAndNeverHome() {
+        assertEquals(1, run("Jav, delete old.txt in Downloads", "filesystem.delete", """{"path": "~/Downloads/old.txt"}""").size)
+        assertTrue(run("Jav, open old.txt", "filesystem.delete", """{"path": "~/Downloads/old.txt"}""").isEmpty())
+        assertTrue(run("Jav, delete everything in my home", "filesystem.delete", """{"path": "~", "recursive": true}""").isEmpty())
+        assertTrue(run("Jav, delete it all", "filesystem.delete", """{"path": "/home/me/"}""").isEmpty())
+    }
+
+    @Test fun writeAndKillNeedTheirWords() {
+        assertEquals(1, run("Jav, replace notes.txt with hello", "filesystem.write", """{"path": "~/notes.txt", "text": "hello"}""").size)
+        assertTrue(run("Jav, what's in notes.txt", "filesystem.write", """{"path": "~/notes.txt", "text": ""}""").isEmpty())
+        assertEquals(1, run("Jav, kill process 4242", "process.kill", """{"pid": 4242}""").size)
+        assertTrue(run("Jav, what's running", "process.kill", """{"pid": 4242}""").isEmpty())
+    }
+}

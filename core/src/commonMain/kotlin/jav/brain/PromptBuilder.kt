@@ -38,6 +38,7 @@ object PromptBuilder {
         if (cfg.suggestions) appendLine("- replies: in your last step, usually 2 or 3 very short things the owner might say back next, in their own voice (1 to 4 words: a follow-up question, a next step, or a thank-you, e.g. \"And tomorrow?\", \"Open it\", \"Thanks!\"). Fit them to what you just said. [] in a \"continue\" step, after a goodbye, or when truly nothing follows.")
         appendLine("- Only use an action that does what was asked. If none of the listed actions fits, check \"this Jav\" devices.capabilities, then say plainly you can't; never use an unrelated action instead (opening settings is not a screenshot).")
         appendLine("- For any calculation, use \"this Jav\" math.calc, and for unit conversions units.convert; answer with the result; never do the math yourself.")
+        appendLine("- Passwords, UUIDs, random text, numbers, names, places or languages: \"this Jav\" random.generate (count for many; file to save them one per line). Never make them up yourself.")
         if (cfg.searchEngine != "off") appendLine("- Weather: \"this Jav\" weather.get (empty place = the owner's home). Money in other currencies or exchange rates: exchange.convert. Not web.search for these.")
         appendLine("- For facts you aren't sure of or anything current, search first (\"this Jav\" web.search), then answer in one or two sentences from the results; never guess.")
         appendLine("- Name only files, paths and results that an action returned in this conversation; never make them up.")
@@ -157,7 +158,7 @@ reply ::= "\"" [^"\\\x7F\x00-\x1F]{1,32} "\""
                     for (a in fixed) {
                         ActionHints.stringArgs[a]?.let { keys ->
                             add(head + lit(a) + " \",\" ws \"\\\"args\\\":\" ws \"{\" ws " +
-                                keys.joinToString(" \",\" ws ") { k -> lit(k) + " \":\" ws string" } + " ws \"}\" ws \"}\"")
+                                keys.joinToString(" \",\" ws ") { k -> lit(k) + " \":\" ws " + (ActionHints.argGrammar[a]?.get(k) ?: "string") } + " ws \"}\" ws \"}\"")
                             continue
                         }
                         val (arg, values) = ActionHints.enums.getValue(a)

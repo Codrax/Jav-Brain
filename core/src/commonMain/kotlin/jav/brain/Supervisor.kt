@@ -89,8 +89,8 @@ class Supervisor(
     private val memory = ConversationMemory { config.historyTurns }
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
-        listOf("conversation", "math", "units") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
-        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert") + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
+        listOf("conversation", "math", "units", "random") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
+        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate") + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
             (if (llm.canSee) listOf("screen.look") else emptyList()) + appActions.keys)
     private val webOn get() = config.searchEngine != "off"
     private val web = WebSearch { config }
@@ -681,7 +681,8 @@ class Supervisor(
             update(turnId) { it.copy(status = "step ${n + 1}: thinking", steps = steps.toList()) }
             stepStart = clock()
             val res = Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
-                "${r.device} ${r.action}: " + if (r.ok) Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images" - "sites") }).take(700) else "FAILED: ${r.error}"
+                "${r.device} ${r.action}: " + if (r.ok) ((if (r.action == "window.list") windowSummary(r.data) else null)
+                    ?: Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images" - "sites") })).take(2_500) else "FAILED: ${r.error}"
             }) + (if (added.isEmpty()) "" else "\n" + addedNote(added)) + when {
                 failed.isNotEmpty() -> "\nSomething failed. Try another way if there is one, else tell the owner in one short sentence what didn't work and why."
                 unanswered -> "\nYou haven't told the owner the result yet: answer now, from these results."
@@ -887,6 +888,7 @@ class Supervisor(
                 } catch (e: MathEval.MathException) { ActionOutcome(self.name, a.action, false, error = "can't calculate \"$expr\": ${e.message}") }
             }
             if (a.action == "clipboard.share") return shareClipboard(a.args)
+            if (a.action == "random.generate") return generate(a.args)
             if (a.action == "devices.capabilities") return ActionOutcome(self.name, a.action, true, buildJsonObject {
                 put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
             })
@@ -916,6 +918,45 @@ class Supervisor(
      * clipboard.share {from?} (owner: "upload my clipboard to all my devices"): reads the clipboard of [from] (default:
      * the device the owner is talking on) and sets it on every other online device. Text or an image.
      */
+    /**
+     * random.generate {kind, count, length, chars, file} (owner: passwords, UUIDs, random text, names, places, languages;
+     * "do it 100 times, one per line in a file"). Made in code ([Generate]); with a file, the lines go straight into it with
+     * filesystem.create on the device the owner is talking on (else a computer that can), never through the model.
+     */
+    private suspend fun generate(args: JsonObject): ActionOutcome {
+        fun arg(k: String) = (args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val kind = arg("kind")
+        val count = Regex("""\d+""").find(arg("count"))?.value?.toIntOrNull() ?: 1
+        val values = try { Generate.generate(kind, count, arg("length"), arg("chars")) }
+            catch (e: Generate.GenerateException) { return ActionOutcome(self.name, "random.generate", false, error = e.message) }
+        val what = Generate.normalize(kind)
+        log(LogLevel.INFO, "random.generate: ${values.size} × $what")
+        val file = arg("file")
+        if (file.isEmpty()) return ActionOutcome(self.name, "random.generate", true, buildJsonObject {
+            put("kind", kotlinx.serialization.json.JsonPrimitive(what))
+            put("values", kotlinx.serialization.json.JsonPrimitive(values.take(20).joinToString("; ") +
+                if (values.size > 20) " … (${values.size} in all: to keep them all, generate them again with a file)" else ""))
+        })
+        refreshDevices(force = false)
+        val here = heardOnNow.ifBlank { config.deviceId }
+        val devs = _devices.value.filter { it.connected && "filesystem.create" in it.actions }
+        val dev = devs.firstOrNull { it.name.equals(here, true) || it.model.equals(here, true) || it.uuid.equals(here, true) }
+            ?: devs.firstOrNull { it.kind == "computer" } ?: devs.firstOrNull()
+            ?: return ActionOutcome(self.name, "random.generate", false, error = "no device here can save files")
+        val saved = act(PlannedAction(dev.name, "filesystem.create", buildJsonObject {
+            put("path", kotlinx.serialization.json.JsonPrimitive(file))
+            put("text", kotlinx.serialization.json.JsonPrimitive(values.joinToString("\n", postfix = "\n")))
+        }))
+        if (!saved.ok) return ActionOutcome(dev.name, "random.generate", false, error = "made them, but couldn't save the file: ${saved.error}")
+        val path = (saved.data?.get("path") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: file
+        return ActionOutcome(dev.name, "random.generate", true, buildJsonObject {
+            put("kind", kotlinx.serialization.json.JsonPrimitive(what))
+            put("saved", kotlinx.serialization.json.JsonPrimitive("${values.size} lines in $path on ${dev.name}"))
+            put("path", kotlinx.serialization.json.JsonPrimitive(path))
+            put("first", kotlinx.serialization.json.JsonPrimitive(values.take(3).joinToString("; ")))
+        })
+    }
+
     private suspend fun shareClipboard(args: JsonObject): ActionOutcome {
         val g = gateway() ?: return ActionOutcome(self.name, "clipboard.share", false, error = "no proxy configured")
         refreshDevices(force = true)
@@ -1231,8 +1272,28 @@ class Supervisor(
             log(LogLevel.WARN, "weather by web search → weather.get \"$place\"")
             d = d.copy(actions = d.actions.map { if (it.action == "web.search") PlannedAction(self.name, "weather.get", buildJsonObject { put("place", kotlinx.serialization.json.JsonPrimitive(place)) }) else it })
         }
+        // "Close all my windows" (owner: list the visible ones, then close them): window.close takes an app or title, and
+        // "all" would match any title with "all" in it. A close-everything match lists the windows first instead.
+        val closeAll = d.actions.firstOrNull { it.action == "window.close" &&
+            (it.args["match"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.lowercase()?.let { m -> m.isEmpty() || m in ALL_WINDOWS } == true }
+        if (closeAll != null && allDevices().any { it.name == closeAll.device && "window.list" in it.actions }) {
+            log(LogLevel.WARN, "window.close \"all\" → window.list first")
+            d = d.copy(then = "continue", actions = d.actions.map { if (it === closeAll) PlannedAction(it.device, "window.list", JsonObject(emptyMap())) else it })
+        }
+        // Generated values for a file (owner: 100 passwords, one per line): the model made them and a separate empty
+        // filesystem.create; the file belongs to random.generate, which writes every line itself.
+        val gen = d.actions.firstOrNull { it.action == "random.generate" }
+        val create = d.actions.firstOrNull { it.action == "filesystem.create" }
+        if (gen != null && create != null && (gen.args["file"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.isNullOrBlank()) {
+            val path = (create.args["path"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+            if (path.isNotBlank()) {
+                log(LogLevel.WARN, "random.generate + filesystem.create → random.generate file=$path")
+                d = d.copy(actions = d.actions.filter { it !== create }.map {
+                    if (it === gen) it.copy(args = JsonObject(it.args + ("file" to kotlinx.serialization.json.JsonPrimitive(path)))) else it })
+            }
+        }
         // Calculations are instant: no progress update on their step (the 2B said its own guess of the result as one).
-        if (d.then == "continue" && d.actions.isNotEmpty() && d.actions.all { it.action == "math.calc" || it.action == "units.convert" } && d.say.isNotBlank())
+        if (d.then == "continue" && d.actions.isNotEmpty() && d.actions.all { it.action == "math.calc" || it.action == "units.convert" || it.action == "random.generate" } && d.say.isNotBlank())
             d = d.copy(say = "")
         // The command line only when the owner asks to run a command (a 4B once improvised a shell command for a call), and
         // ending a program only with a word for it.
@@ -1247,6 +1308,27 @@ class Supervisor(
             val kept = d.actions.filter { it.action != "process.end" }
             d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
                 say = if (kept.isEmpty()) "Sorry, I'm not sure what to do there." else d.say)
+        }
+        // Destructive actions the model sees (owner: "what's the point of having them") only run on the owner's words for them.
+        for ((action, words, why) in listOf(
+            Triple("process.kill", END_WORDS, "to end a program"),
+            Triple("filesystem.delete", DELETE_WORDS, "to delete something"),
+            Triple("filesystem.write", WRITE_WORDS, "to change or overwrite a file"),
+        )) if (heard != null && d.actions.any { it.action == action } && !words.containsMatchIn(heard)) {
+            log(LogLevel.WARN, "blocked $action: \"$heard\" doesn't ask $why")
+            val kept = d.actions.filter { it.action != action }
+            d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
+                say = if (kept.isEmpty()) "I'd need you to ask me $why for that." else d.say)
+        }
+        // Never the whole home folder, a top-level folder or the root, whatever was said.
+        d.actions.filter { it.action == "filesystem.delete" }.forEach { del ->
+            val p = (del.args["path"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.trimEnd('/').orEmpty()
+            if (p.isEmpty() || p == "~" || p == "/" || p == "." || p == ".." || Regex("""^/[^/]+$|^/home/[^/]+$|^~/\.\.?$|^[A-Za-z]:\\?$""").matches(p)) {
+                log(LogLevel.WARN, "blocked filesystem.delete of \"$p\"")
+                val kept = d.actions.filter { it !== del }
+                d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
+                    say = if (kept.isEmpty()) "I won't delete that whole folder." else d.say)
+            }
         }
         // A screenshot needs the word (owner: "open Javy settings" ran screenshot.save six times, copied from earlier turns).
         if (heard != null && d.actions.any { it.action.startsWith("screenshot.") } && !SCREENSHOT_WORDS.containsMatchIn(heard)) {
@@ -1299,7 +1381,7 @@ class Supervisor(
     private val YOUR_NAME = Regex("""\b(what'?s|what is|tell me) your name\b|\bwho are you\b|\bwhat are you called\b""", RegexOption.IGNORE_CASE)
     private val MY_NAME = Regex("""\b(my name is|my name's|i'?m called|i am called)\s+([\p{Lu}][\p{L}'-]*(?:\s+[\p{Lu}][\p{L}'-]*)?)""", RegexOption.IGNORE_CASE)
     /** filesystem actions whose result "path" is worth a pill (what was made, saved or listed). */
-    private val OPENS_PATH = setOf("filesystem.create", "filesystem.download", "filesystem.list", "filesystem.mkdir", "filesystem.move", "filesystem.stat")
+    private val OPENS_PATH = setOf("filesystem.create", "filesystem.append", "filesystem.download", "filesystem.list", "filesystem.mkdir", "filesystem.move", "filesystem.stat")
     private val OWN_NAME = Regex("""\b(jav|javy|jarvis|jane|janet|janette|jeanette|you ?device|you ?dev+y)\b""", RegexOption.IGNORE_CASE)
     private val NAMES = setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "youdevy", "devvy", "hey", "yo")
     private val AGAIN = Regex("""\b(again|one more time|once more|another one|redo|repeat( that| it)?|same thing|do it)\b""", RegexOption.IGNORE_CASE)
@@ -1343,6 +1425,8 @@ class Supervisor(
 
     private val CALC_WORDS = Regex("""\b(calculate|compute|convert|how many|times|plus|minus|divided|squared|square root|percent)\b""", RegexOption.IGNORE_CASE)
     private val TERMINAL_WORDS = Regex("""\b(command|commands|terminal|shell|console|bash|zsh|fish|powershell|cmd|script|run (the |a )?(program |tool )?\S+ (with|in|on)|execute)\b""", RegexOption.IGNORE_CASE)
+    private val DELETE_WORDS = Regex("""\b(delete|remove|erase|trash|bin|get rid of|wipe|clear out|clean up|destroy)\b""", RegexOption.IGNORE_CASE)
+    private val WRITE_WORDS = Regex("""\b(write|overwrite|replace|edit|change|modify|update|rewrite|fix|correct|rename|put|set|save|empty|clear|add|remove|delete)\b""", RegexOption.IGNORE_CASE)
     private val END_WORDS = Regex("""\b(kill|terminate|force|end|stop|stuck|frozen|freezing|hung|not responding|quit|close|shut)\b""", RegexOption.IGNORE_CASE)
     private val WEATHER_ASK = Regex("""\b(weather|forecast|temperature (outside|today|tomorrow)|how (hot|cold|warm) (is it|will it be)|(will|is) it (rain|snow)|raining|snowing)\b""", RegexOption.IGNORE_CASE)
     private val PLACE = Regex("""\b(?:in|for|at)\s+([A-Z][\p{L}.'-]*(?:[ -][A-Z][\p{L}.'-]*)*)""")
@@ -1364,6 +1448,7 @@ class Supervisor(
     private val QUIT_SELF = Regex(
         """\b(yourself|itself|javy)\b|\b(close|quit|exit|shut\s*down|turn\s*off|stop)\s+(jav|jarvis|the assistant)\b|^\W*(jav|jarvis)?\W*(please\s+)?(close|quit|exit|shut\s*down|turn\s*off)\W*(now|please)?\W*$""",
         RegexOption.IGNORE_CASE)
+    private val ALL_WINDOWS = setOf("all", "*", "everything", "windows", "all windows", "all my windows", "every window", "all of them", "everything open")
     private val CLOSE_WORDS = Regex("""\b(close|quit|exit|kill|shut|stop)\b""", RegexOption.IGNORE_CASE)
     private val CLOSING = Regex("""\b(that'?s (all|it)|thanks?\b.*\b(all|it)|thank you\b.*\b(all|it)|bye|goodbye|good night|never ?mind|forget it|stop listening|go to sleep|we'?re done|i'?m done|nothing else|that will be all)\b""", RegexOption.IGNORE_CASE)
     private val CLAIM = Regex("""^\W*(ok(ay)?|sure|alright|got it)?\W*(i'?m |i am |i'll |i will )?(calling|dialing|checking|looking|searching|finding|getting|fetching|reading|showing|trying|try|retrying|opening|turning|sending|texting|locking|playing|starting|launching|setting|switching|closing|muting|unmuting|skipping|pausing|lowering|raising|moving|typing|taking|shutting|rebooting|restarting|installing|copying|writing|creating|deleting)\b""", RegexOption.IGNORE_CASE)
@@ -1396,6 +1481,7 @@ class Supervisor(
                 o.action == "filesystem.search" && canOpen(o.device) -> (data["files"] as? kotlinx.serialization.json.JsonArray)?.take(3)?.forEach { f ->
                     str((f as? JsonObject)?.get("path"))?.let { file(o.device, it) } }
                 o.action.startsWith("filesystem.") && o.action in OPENS_PATH && canOpen(o.device) -> str(data["path"])?.let { file(o.device, it) }
+                o.action == "random.generate" && canOpen(o.device) -> str(data["path"])?.let { file(o.device, it) }
                 o.action == "web.search" -> (data["sites"] as? kotlinx.serialization.json.JsonArray)?.forEach { e ->
                     ((e as? JsonObject)?.let { str(it["url"]) } ?: str(e))?.let(::site) }
             }
@@ -1412,6 +1498,23 @@ class Supervisor(
         val dev = s.device ?: return null; val action = s.action ?: return null
         log(LogLevel.INFO, "suggestion: $action on $dev")
         return act(PlannedAction(dev, action, s.args ?: JsonObject(emptyMap())))
+    }
+
+    /** window.list for the model: one short line per window, visible ones first (owner: "close all my windows"). */
+    private fun windowSummary(data: JsonObject?): String? {
+        val wins = (data?.get("windows") as? kotlinx.serialization.json.JsonArray) ?: return null
+        val current = (data["current"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        fun JsonObject.s(k: String) = (this[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+        val rows = wins.mapNotNull { it as? JsonObject }.map { w ->
+            val desks = (w["desktops"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull() }.orEmpty()
+            val min = w.s("minimized") == "true"
+            val here = current == null || desks.isEmpty() || current in desks
+            Triple(!min && here, w.s("app"), w.s("title").take(60) + (if (min) " (minimized)" else "") + (if (!here) " (desktop ${desks.joinToString()})" else ""))
+        }
+        if (rows.isEmpty()) return "no windows open"
+        val visible = rows.filter { it.first }; val other = rows.filter { !it.first }
+        return "${rows.size} windows. Visible: " + visible.joinToString("; ") { "${it.second}: ${it.third}" }.ifEmpty { "none" } +
+            (if (other.isEmpty()) "" else ". Not visible: " + other.joinToString("; ") { "${it.second}: ${it.third}" })
     }
 
     private fun compact(d: Decision): String {

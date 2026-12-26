@@ -70,7 +70,8 @@ Jav brain: reads what the VPU hears, decides whether it was meant for Jav, acts 
 private val FAKE_DEVICES = listOf(
     DeviceInfo("pc", "PC", "linux", true, emptyList(), listOf("info.get", "notify.show", "browser.open", "launch.app", "launch.open",
         "clipboard.get", "clipboard.set", "media.key", "media.volume", "process.run", "filesystem.list", "filesystem.write",
-        "input.text", "input.key", "window.focus", "window.desktop", "window.minimize", "window.maximize", "lock.screen")),
+        "input.text", "input.key", "window.focus", "window.desktop", "window.minimize", "window.maximize", "lock.screen",
+        "filesystem.create", "filesystem.append")),
     DeviceInfo("phone", "Phone", "android", true, emptyList(), listOf("info.get", "notify.show", "browser.open", "launch.app",
         "clipboard.set", "media.key", "media.volume", "torch.set", "android-contacts.search", "android-call.dial", "android-message.send")),
 )

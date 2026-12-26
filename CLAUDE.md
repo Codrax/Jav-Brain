@@ -251,3 +251,17 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   address (owner's pick), one per site), at most 3; then up to 4 replies the model writes as an optional last `"replies"`
   field (grammar-constrained, 1–32 chars, kept out of the history). Not a separate model call: that would break the
   conversation cache. 4B on 9 new questions: 2–3 fitting replies, none after a goodbye or a plain command. `runSuggestion`.
+- **Generators** (owner: like math.calc): `random.generate {kind, count, length, chars, file}` on "this Jav" (`Generate.kt`, the OS's
+  SecureRandom via expect/actual): password, uuid, text, number / pin, name / first / last name, city / country / place,
+  language, color, word, coin, dice; `chars` any of lowercase / uppercase / both / numbers / symbols (a password has at
+  least one of each kind asked for). `count` up to 1000; with `file` the lines go straight into a new file with
+  filesystem.create on the device the owner talks on (else a computer), never through the model (100 passwords would
+  never fit its output). "5-10" is a range, not 5 and −10.
+- `filesystem.append {path, text}` (owner: "I asked it to add something to the file"): a line at the end of an existing text
+  file inside home (DCM). Changing or removing lines in a file isn't possible yet (filesystem.read / write stay hidden).
+- **Hidden actions** (owner: "stop hiding so much stuff from the brain"): everything that reads is visible (window.list with a
+  compact visible / not-visible summary, process.list, launch.list, services.list, filesystem.read, ai.ask / ai.info), and
+  process.kill, filesystem.delete, filesystem.write too, each only on the owner's words for it (END / DELETE / WRITE_WORDS);
+  never deleting home, a top-level folder or the root. Still hidden: process.run, packages, services.control, installing
+  APKs, screenshot.take (raw image), the knowledge file, ai.complete. Results reach the model up to 2 500 characters.
+  "Close all my windows": a window.close with match "all" becomes window.list first, then the model closes each visible app.
