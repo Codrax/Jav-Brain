@@ -20,6 +20,7 @@ data class DeviceInfo(
         "android", "ios" -> "phone"
         "linux", "windows", "macos", "mac" -> "computer"
         "knowledge" -> "long-term knowledge"
+        "workflows" -> "the owner's workflows"
         "brain" -> "Jav"
         "self" -> "self"
         else -> "device"
@@ -46,6 +47,11 @@ object ActionHints {
     val stringArgs: Map<String, List<String>> = mapOf(
         "launch.app" to listOf("name"),
         "knowledge.remember" to listOf("fact"),
+        "workflows.run" to listOf("name"), "workflows.get" to listOf("name"), "workflows.delete" to listOf("name"),
+        "workflows.rename" to listOf("name", "to"), "workflows.duplicate" to listOf("name", "to"),
+        "workflows.create" to listOf("name", "steps"), "workflows.add_step" to listOf("name", "step", "at"),
+        "workflows.change_step" to listOf("name", "number", "step"), "workflows.remove_step" to listOf("name", "number"),
+        "workflows.move_step" to listOf("name", "from", "to"), "workflows.export" to listOf("name", "path"),
         "ai.tell" to listOf("text"),
         "knowledge.forget" to listOf("fact"),
         "launch.close" to listOf("name"),
@@ -124,6 +130,17 @@ object ActionHints {
         "android-message.list" to "",
         "launch.close" to "name: the app to close",
         "knowledge.remember" to "fact: one short sentence about the owner, third person",
+        // Workflows (owner): named step-by-step routines on the workflows server.
+        "workflows.list" to "-> the owner's workflows by name. For: what workflows do I have",
+        "workflows.run" to "name: the workflow -> its steps; then do them in order, with your actions, one or more per step. For: run / start / do workflow X, do my X routine",
+        "workflows.get" to "name -> its steps, to tell the owner (not to run them)",
+        "workflows.create" to "name, steps: one step per line, in the owner's words (e.g. \"Pause the music\nLock the computer\"). For: make / create / save a workflow",
+        "workflows.add_step" to "name, step: in words, at: its number (empty = at the end)",
+        "workflows.change_step" to "name, number: the step's number, step: the new words",
+        "workflows.remove_step" to "name, number", "workflows.move_step" to "name, from, to: step numbers",
+        "workflows.rename" to "name, to: the new name", "workflows.duplicate" to "name, to: the copy's name (empty = \"<name> copy\")",
+        "workflows.delete" to "name: only when the owner asks to delete / remove that workflow",
+        "workflows.export" to "name, path: where to save it, e.g. ~/Downloads/morning.json (empty = Downloads) -> the saved file. For: export / save a workflow to a file",
         "ai.tell" to "text: a message for that Jav; it tells the owner there or acts on it",
         "app.settings" to "open this Jav's settings (the settings window / page)",
         "app.quiet" to "minutes: stop listening for a while when the owner gives a time (be quiet / shut up / don't listen for 5 minutes); number, default 2, up to 1440 (a day)",
@@ -146,7 +163,7 @@ object ActionHints {
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",
         "usage.get", "math.calc", "random.generate", "units.convert", "weather.get", "exchange.convert", "filesystem.search", "terminal.run",
-        "filesystem.read", "ai.ask", "ai.info",
+        "filesystem.read", "ai.ask", "ai.info", "workflows.list", "workflows.get", "workflows.run",
     )
 
     /**
@@ -157,7 +174,7 @@ object ActionHints {
      */
     val hidden = setOf(
         "screenshot.take",
-        "knowledge.get", "knowledge.list", "knowledge.set", "ai.complete",
+        "knowledge.get", "knowledge.list", "knowledge.set", "ai.complete", "workflows.set",
     )
 
     fun describe(action: String) = action + "(" + (args[action] ?: "") + ")"

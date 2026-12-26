@@ -635,6 +635,7 @@ class Supervisor(
         addHistory(attempt.sent ?: Msg("user", "Transcript: \"$text\""), Msg("assistant", compact(d)))
         val outcomes = mutableListOf<ActionOutcome>()
         val steps = mutableListOf<Step>()
+        workflowSteps = 0
         var raw = attempt.raw
         var totals = attempt
         var stepStart = t0
@@ -673,7 +674,8 @@ class Supervisor(
                 if (again) log(LogLevel.INFO, "continuing with what the owner added: ${added.joinToString(" ")}")
             }
             if (!again) break
-            if (n >= config.maxSteps + (if (added.isNotEmpty()) 4 else 0)) {
+            // A workflow being run gets a step per line on top (owner: "run workflow X" does all of it).
+            if (n >= config.maxSteps + (if (added.isNotEmpty()) 4 else 0) + workflowSteps) {
                 say(u.sessionId, if (anyFailed) "Sorry, I couldn't get that done." else "Sorry, that's taking too many steps. Let's try it another way.")
                 break
             }
@@ -701,7 +703,8 @@ class Supervisor(
             // The same action with the same arguments twice in one request: already done (owner: "open settings" took
             // ten screenshots, the 4B repeated screenshot.save every step).
             val done = steps.flatMap { it.actions }.map { "${it.device}|${it.action}|${it.args}" }.toSet()
-            val fresh = d.actions.filter { "${it.device}|${it.action}|${it.args}" !in done }
+            // A workflow being run may do the same thing twice (pause, …, pause again): its steps cap it instead.
+            val fresh = if (workflowSteps > 0) d.actions else d.actions.filter { "${it.device}|${it.action}|${it.args}" !in done }
             if (fresh.size < d.actions.size) {
                 log(LogLevel.WARN, "dropped ${d.actions.size - fresh.size} repeated action(s) in one request")
                 d = d.copy(actions = fresh, then = if (fresh.isEmpty() && d.then == "continue") "listen" else d.then)
@@ -908,6 +911,53 @@ class Supervisor(
             ActionOutcome(dev.name, a.action, false, error = e.message)
         }.copy(device = dev.name)
         log(if (r.ok) LogLevel.INFO else LogLevel.WARN, "${dev.name}: ${a.action}(${a.args}) → ${if (r.ok) "ok" else r.error}")
+        return if (a.action == "workflows.run" || a.action == "workflows.export") afterWorkflow(a, r) else r
+    }
+
+    /** Extra steps this turn may take: the lines of the workflows it runs (capped at 30). */
+    @Volatile private var workflowSteps = 0
+
+    /**
+     * After the workflows server answered: workflows.run tells the model to do the lines now (and allows the steps for
+     * it); workflows.export saves the file with filesystem.create on the device the owner talks on (else a computer).
+     */
+    private suspend fun afterWorkflow(a: PlannedAction, r: ActionOutcome): ActionOutcome {
+        if (!r.ok) return r
+        val data = r.data ?: return r
+        fun s(k: String) = (data[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+        when (a.action) {
+            "workflows.run" -> {
+                val lines = (data["lines"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }.orEmpty()
+                workflowSteps = (workflowSteps + lines.size + 1).coerceAtMost(30)
+                log(LogLevel.INFO, "running workflow \"${s("name")}\": ${lines.size} steps")
+                return r.copy(data = buildJsonObject {
+                    put("workflow", kotlinx.serialization.json.JsonPrimitive(s("name")))
+                    put("steps", kotlinx.serialization.json.JsonPrimitive(lines.joinToString(" | ")))
+                    put("now", kotlinx.serialization.json.JsonPrimitive("Do these steps in order with your actions (then: continue until the last one), " +
+                        "on the device a step names, else the one the owner is talking on. IF steps: check the condition (read something if needed) and do the THEN only when it holds. " +
+                        "Steps in words: do what they say. When all are done, tell the owner in one short sentence."))
+                })
+            }
+            "workflows.export" -> {
+                val text = s("text"); val file = s("file").ifEmpty { "workflow.json" }
+                var path = (a.args["path"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifEmpty { "~/Downloads/$file" }
+                if (path.endsWith("/")) path += file
+                refreshDevices(force = false)
+                val here = heardOnNow.ifBlank { config.deviceId }
+                val devs = _devices.value.filter { it.connected && "filesystem.create" in it.actions }
+                val dev = devs.firstOrNull { it.name.equals(here, true) || it.model.equals(here, true) || it.uuid.equals(here, true) }
+                    ?: devs.firstOrNull { it.kind == "computer" } ?: devs.firstOrNull()
+                    ?: return ActionOutcome(r.device, a.action, false, error = "no device here can save files")
+                val saved = act(PlannedAction(dev.name, "filesystem.create", buildJsonObject {
+                    put("path", kotlinx.serialization.json.JsonPrimitive(path)); put("text", kotlinx.serialization.json.JsonPrimitive(text))
+                }))
+                if (!saved.ok) return ActionOutcome(dev.name, a.action, false, error = "couldn't save the file: ${saved.error}")
+                val p = (saved.data?.get("path") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: path
+                return ActionOutcome(dev.name, a.action, true, buildJsonObject {
+                    put("saved", kotlinx.serialization.json.JsonPrimitive("\"${s("name")}\" in $p on ${dev.name}")); put("path", kotlinx.serialization.json.JsonPrimitive(p))
+                })
+            }
+        }
         return r
     }
 
@@ -1103,7 +1153,7 @@ class Supervisor(
         if (clock() - ctxAt < maxAgeMs) return ctxText
         val g = gateway() ?: return null
         refreshDevices(force = false)
-        val online = _devices.value.filter { it.connected && it.kind != "memory" && it.kind != "Jav" && it.kind != "self" }
+        val online = _devices.value.filter { it.connected && it.kind != "memory" && it.kind != "long-term knowledge" && it.kind != "the owner's workflows" && it.kind != "Jav" && it.kind != "self" }
         val text = if (online.isEmpty()) "none reachable." else coroutineScope {
             online.map { d ->
                 async {
@@ -1224,6 +1274,11 @@ class Supervisor(
                 else a
             }
             if (fixed != d.actions) d = d.copy(actions = fixed)
+        }
+        // Deleting a workflow needs the owner's delete words (owner: the AI may delete workflows, when asked).
+        if (heard != null && d.actions.any { it.action == "workflows.delete" } && !DELETE_WORDS.containsMatchIn(heard)) {
+            log(LogLevel.WARN, "blocked workflows.delete: no delete words in \"$heard\"")
+            d = d.copy(actions = d.actions.filter { it.action != "workflows.delete" }, say = "I didn't delete anything. Tell me which workflow to delete.")
         }
         // Deleting long-term knowledge needs the owner's explicit words: "forget/remove/delete" and something from
         // that fact. "Clear your memory of this chat" made a 2B delete "The owner's cat is called Star."

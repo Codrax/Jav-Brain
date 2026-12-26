@@ -271,3 +271,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   never deleting home, a top-level folder or the root. Still hidden: process.run, packages, services.control, installing
   APKs, screenshot.take (raw image), the knowledge file, ai.complete. Results reach the model up to 2 500 characters.
   "Close all my windows": a window.close with match "all" becomes window.list first, then the model closes each visible app.
+
+- **Workflows** (owner: named step-by-step routines; run, create, change, rename, duplicate, delete and export them by voice):
+  the Jav-Workflows server is a proxy device (platform `workflows`, kind "the owner's workflows") whose `workflows.*` actions
+  the model calls directly (hints in Tools.kt; `workflows.set` is the editor's and hidden). `workflows.run` returns the lines;
+  the brain tells the model to do them in order and allows one more step per line (`workflowSteps`, ≤ 30 on top of maxSteps),
+  and repeated actions inside that turn are allowed. `workflows.export {name, path}` saves the file with filesystem.create on
+  the device the owner talks on (else a computer; default ~/Downloads/<name>.json). `workflows.delete` needs delete words.

@@ -221,3 +221,68 @@ class QuietMinutesTest {
     }
 }
 
+
+class WorkflowsTest {
+    private class WfGateway : DeviceGateway {
+        val calls = mutableListOf<String>()
+        override suspend fun devices() = listOf(
+            DeviceInfo("u1", "PC", "linux", true, listOf("media", "filesystem"), listOf("media.key", "filesystem.create")),
+            DeviceInfo("w1", "workflows", "workflows", true, listOf("workflows"), listOf("workflows.run", "workflows.export", "workflows.delete")),
+        )
+        override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+            calls += "$action $args"
+            return when (action) {
+                "workflows.run" -> ActionOutcome("workflows", action, true, kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"name": "Morning", "lines": ["1. Pause the music", "2. a", "3. b", "4. c", "5. d", "6. e", "7. Play the music"]}""") as JsonObject)
+                "workflows.export" -> ActionOutcome("workflows", action, true, buildJsonObject {
+                    put("name", JsonPrimitive("Morning")); put("file", JsonPrimitive("morning.json")); put("text", JsonPrimitive("{\"name\":\"Morning\"}\n")) })
+                "filesystem.create" -> ActionOutcome("PC", action, true, buildJsonObject { put("path", JsonPrimitive("/home/me/Downloads/morning.json")) })
+                else -> ActionOutcome("PC", action, true, buildJsonObject { put("done", JsonPrimitive(true)) })
+            }
+        }
+    }
+
+    private fun brain(gw: DeviceGateway, llm: FakeLlm) = Supervisor(BrainConfig(speculative = false), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+        object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
+
+    // Owner: "run workflow morning" does every step, even past maxSteps (6).
+    @Test fun runDoesEveryStep() = runBlocking {
+        val gw = WfGateway()
+        var n = 0
+        val llm = FakeLlm { p ->
+            val last = p.messages.last().content
+            when {
+                !last.startsWith("Results:") -> """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "workflows", "action": "workflows.run", "args": {"name": "morning"}}]}"""
+                ++n < 8 -> """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "PC", "action": "media.key", "args": {"key": "pause"}}]}"""
+                else -> """{"addressed": true, "say": "Done.", "then": "listen", "actions": []}"""
+            }
+        }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, run workflow morning")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue("Do these steps in order" in llm.prompts[1].messages.last().content)
+        assertEquals(7, gw.calls.count { it.startsWith("media.key") }, gw.calls.toString())
+    }
+
+    @Test fun exportSavesAFile() = runBlocking {
+        val gw = WfGateway()
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Saved.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "workflows", "action": "workflows.export", "args": {"name": "Morning", "path": ""}}]}"""
+        }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, export my morning workflow to a file")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(gw.calls.any { it.startsWith("filesystem.create") && "~/Downloads/morning.json" in it }, gw.calls.toString())
+        assertTrue("/home/me/Downloads/morning.json" in llm.prompts.last().messages.last().content)
+    }
+
+    @Test fun deleteNeedsDeleteWords() = runBlocking {
+        val gw = WfGateway()
+        val llm = FakeLlm { """{"addressed": true, "say": "Done.", "then": "listen", "actions": [{"device": "workflows", "action": "workflows.delete", "args": {"name": "Morning"}}]}""" }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, I'm done with the morning workflow for today")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(gw.calls.none { it.startsWith("workflows.delete") }, gw.calls.toString())
+    }
+}
