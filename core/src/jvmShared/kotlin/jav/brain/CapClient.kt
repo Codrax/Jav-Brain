@@ -1,5 +1,6 @@
 package jav.brain
 
+import java.io.File
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
@@ -40,6 +41,11 @@ class CapClient(
      * and reported here as (seen, pinned or ""), so the owner can look at it and pin it. Null = trust the first one.
      */
     private val askTrust: ((seen: String, pinned: String) -> Unit)? = null,
+    /**
+     * This Jav's device identity (uuid, pairing key): with no password, the brain logs in as that registered device
+     * (owner: the password is only asked once, to pair; it isn't stored).
+     */
+    private val deviceKey: (() -> Pair<String, String>?)? = null,
 ) : DeviceGateway, BrainNetwork {
     private val http = HttpClient(CIO) {
         install(HttpTimeout) { requestTimeoutMillis = 65_000; connectTimeoutMillis = 3_000 }
@@ -58,8 +64,11 @@ class CapClient(
 
     private suspend fun auth(): String {
         token?.let { if (System.currentTimeMillis() < tokenExpires - 60_000) return it }
-        if (password.isEmpty()) error("no proxy password set (Settings → proxy password)")
         if (System.currentTimeMillis() < loginRefusedUntil) error(loginRefusal)
+        if (password.isEmpty()) {
+            val (uuid, key) = deviceKey?.invoke() ?: error("not paired with the proxy: Settings → Proxy → Save & connect")
+            return deviceLogin(uuid, key)
+        }
         var res = http.post("$base/auth/login") {
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject { put("password", JsonPrimitive(password)) }.toString())
@@ -71,6 +80,29 @@ class CapClient(
                 setBody(buildJsonObject { put("password", JsonPrimitive(password)) }.toString())
             }
         }
+        val body = BrainJson.parseToJsonElement(res.bodyAsText()).jsonObject
+        if (res.status != HttpStatusCode.OK) {
+            loginRefusal = "proxy login: ${body["error"]?.jsonPrimitive?.content ?: res.status} (not retrying for 5 min, or until the config changes)"
+            loginRefusedUntil = System.currentTimeMillis() + 5 * 60_000
+            error(loginRefusal)
+        }
+        token = body["token"]!!.jsonPrimitive.content
+        tokenExpires = body["expiresAt"]?.jsonPrimitive?.longOrNull ?: (System.currentTimeMillis() + 3_600_000)
+        return token!!
+    }
+
+    private suspend fun deviceLogin(uuid: String, key: String): String {
+        fun post(body: JsonObject) = suspend {
+            http.post("$base/auth/device") { contentType(ContentType.Application.Json); setBody(body.toString()) }
+        }
+        val first = post(buildJsonObject { put("uuid", JsonPrimitive(uuid)) })()
+        if (first.status == HttpStatusCode.NotFound) error("this proxy can't log in devices: update it to 0.1.3 or later")
+        val nonce = BrainJson.parseToJsonElement(first.bodyAsText()).jsonObject["nonce"]?.jsonPrimitive?.content
+            ?: error("proxy device login: ${first.status}")
+        val res = post(buildJsonObject {
+            put("uuid", JsonPrimitive(uuid)); put("nonce", JsonPrimitive(nonce))
+            put("mac", JsonPrimitive(jav.link.Auth.mac(key, "client", uuid.lowercase(), nonce, "")))
+        })()
         val body = BrainJson.parseToJsonElement(res.bodyAsText()).jsonObject
         if (res.status != HttpStatusCode.OK) {
             loginRefusal = "proxy login: ${body["error"]?.jsonPrimitive?.content ?: res.status} (not retrying for 5 min, or until the config changes)"
@@ -245,5 +277,34 @@ class ProxyKnowledge(
         }
         val k = have ?: return fallback
         return if (k.personality.isBlank()) k.copy(personality = fallback.personality) else k
+    }
+}
+
+/**
+ * Pairing (owner: "the password is needed only the first time"): logs in with [password] once and registers [devices]
+ * (this Jav's link identity, the app's device control) on the proxy. The password is used for this and then dropped.
+ * Returns null when done, else what went wrong (wrong password, certificate not trusted yet, proxy unreachable or old).
+ */
+object ProxyPairing {
+    suspend fun pair(url: String, fingerprint: String, password: String, devices: List<jav.dcm.DcmConfig>,
+                     askTrust: ((String, String) -> Unit)? = null): String? {
+        if (password.isBlank()) return "enter the proxy's password"
+        val c = CapClient(url, password, fingerprint, askTrust = askTrust)
+        return try {
+            for (d in devices) c.register(d.uuid, d.name, d.key)
+            null
+        } catch (e: Exception) {
+            generateSequence<Throwable>(e) { it.cause }.mapNotNull { it.message }.firstOrNull()?.removePrefix("proxy login: ")
+                ?.substringBefore(" (not retrying") ?: "can't reach the proxy"
+        } finally { c.close() }
+    }
+
+    /** This Jav's identity on the proxy (the one BrainLink uses), created if it doesn't exist yet. */
+    fun linkIdentity(linkDir: File, deviceId: String): jav.dcm.DcmConfig {
+        linkDir.mkdirs()
+        val f = File(linkDir, "brain.conf")
+        val (c, created) = jav.dcm.DcmConfigFile.load(f, "Jav on $deviceId")
+        if (created) jav.dcm.DcmConfigFile.save(f, c, emptyList())   // the same uuid/key BrainLink uses afterwards
+        return c.copy(name = "Jav on $deviceId")
     }
 }

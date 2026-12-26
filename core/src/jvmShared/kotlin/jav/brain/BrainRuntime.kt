@@ -51,7 +51,8 @@ class BrainRuntime private constructor(
             val link = if (config.capUrl.isNotBlank()) BrainLink(linkDir, "Jav on ${config.deviceId}", config.capUrl) { brain } else null
             val cap = if (config.capUrl.isNotBlank()) CapClient(config.capUrl, config.capPassword, config.capFingerprint, { fp ->
                 brain.log(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run. Pin it: \"capFingerprint\": \"$fp\"")
-            }, brainId = link?.uuid ?: config.deviceId, askTrust = askTrust) else null
+            }, brainId = link?.uuid ?: config.deviceId, askTrust = askTrust,
+                deviceKey = { link?.engine?.config?.value?.let { it.uuid to it.key } }) else null
             val cacheFile = File(dataDir, "brain-knowledge.json")
             val fallback = DefaultKnowledge.of(config)
             val knowledge = if (config.knowledgeSync && cap != null) ProxyKnowledge(
@@ -89,7 +90,7 @@ class BrainRuntime private constructor(
             }
             // Self-registration (owner): with the password, this Jav and this app's device control add themselves to
             // the proxy's cap.conf. Retried until both are in (the proxy may be down, or the device control not up yet).
-            if (cap != null) scope.launch {
+            if (cap != null && config.capPassword.isNotEmpty()) scope.launch {   // older setups with a stored password
                 val done = mutableSetOf<String>()
                 while (true) {
                     val engines = listOfNotNull(link?.engine, localDevice?.invoke())
