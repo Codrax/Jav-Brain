@@ -1724,6 +1724,16 @@ class Supervisor(
         return tellDecision(peer, msg, ask = m.groups["verb"]!!.value.equals("ask", true))
     }
 
+    private val COMPOSE = Regex("""\b(write|compose|draft|make|create|come up with|give me|prepare|rewrite|reword|translate)\b.{0,40}\b(message|text|sms|email|e-mail|mail|reply|answer|post|tweet|caption|letter|poem|note|bio|description|status|toast|speech|invitation|invite|greeting|wish|wishes|story|joke|slogan)s?\b""", RegexOption.IGNORE_CASE)
+
+    /** The written part of an answer: after a lead-in ("Here's your message:"), quotes trimmed; null when too short. */
+    internal fun composedText(say: String): String? {
+        var t = say.trim()
+        Regex("""^[^:\n]{0,80}:\s*""").find(t)?.let { m -> if (Regex("""(?i)here|sure|okay|ok|how about|try|draft|version|message|text""").containsMatchIn(m.value)) t = t.substring(m.range.last + 1) }
+        t = t.trim().trim('"', '“', '”', '\'').trim()
+        return t.takeIf { it.length >= 8 }
+    }
+
     private val TERMINAL_APP = Regex("""\b(kitty|konsole|terminal|xterm|alacritty|wezterm|foot|gnome-terminal|ptyxis|tilix|terminator|yakuake|cmd|powershell|termux)\b""", RegexOption.IGNORE_CASE)
     private val TYPE_WORDS = Regex("""\b(type|typing|write|enter|press|paste)\b""", RegexOption.IGNORE_CASE)
     private val RUN_WORKFLOW = Regex("""\b(?:run|start|do|play|execute|launch)\s+(?:the\s+|my\s+)?(?:(?:work\s?flow|routine)\s+(?:called\s+|named\s+)?(?<a>[\w' -]{1,40}?)|(?<b>[\w' -]{1,40}?)\s+(?:work\s?flow|routine))\b""", RegexOption.IGNORE_CASE)
@@ -1869,7 +1879,11 @@ class Supervisor(
         steps.flatMap { it.actions }.filter { it.action == "web.read" }.forEach { a -> str(a.args["url"])?.takeIf { it.startsWith("http") }?.let(::site) }
         val replies = d.replies.map { it.trim() }.filter { it.isNotEmpty() && it.length <= 40 }.distinctBy { it.lowercase() }.take(4)
             .map { Suggestion(it, "reply") }
-        val top = links.take(3) + copies
+        // Text Jav wrote for the owner (owner: "compose a message …" should get a Copy pill): the answer without its lead-in.
+        val composed = if (copies.isEmpty() && COMPOSE.containsMatchIn(heardTextNow)) composedText(d.say)?.let { text ->
+            listOf(Suggestion("Copy", "copy", args = buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive(text)) }))
+        }.orEmpty() else emptyList()
+        val top = links.take(3) + copies + composed
         return top + replies.take(6 - top.size)
     }
 

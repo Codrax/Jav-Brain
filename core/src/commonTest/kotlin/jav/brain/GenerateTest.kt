@@ -435,6 +435,20 @@ class WorkflowsTest {
         assertTrue(all.any { it.kind == "save" })
     }
 
+    // Owner: "compose a message for me" → a Copy pill with the text itself.
+    @Test fun composedTextGetsACopyPill() = runBlocking {
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = emptyList<DeviceInfo>()
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long) = ActionOutcome("x", action, false, error = "no")
+        }
+        val llm = FakeLlm { """{"addressed": true, "then": "listen", "say": "Here's your message: \"Happy birthday, Ana! Have a great day.\"", "actions": []}""" }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, write a birthday message for Ana")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        val pill = b.turns.value.first().suggestions.single { it.kind == "copy" }
+        assertEquals("Happy birthday, Ana! Have a great day.", (pill.args!!["text"] as JsonPrimitive).content)
+    }
+
     @Test fun closestWorkflowName() {
         val names = listOf("Wake PC", "Morning routine", "Night")
         assertEquals("Wake PC", closestName("WakeBC", names))

@@ -302,4 +302,5 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   the next words within 60 s are the message (`pendingTell`).
 - **Copy / Save as file pills** (owner): random.generate puts every value in the outcome's `copy` (hidden from the model like
   `sites`); its pills: "Copy" (one value) / "Copy all", plus "Save as file" (`save`, args text + name "<kind>.txt") when there
-  are several values or one is over 64 characters. The app copies / opens its own save dialog.
+  are several values or one is over 64 characters. The app copies / opens its own save dialog. Text Jav wrote on request
+  ("write / compose / draft a message, email, post, poem …", COMPOSE) gets a Copy pill with the answer minus its lead-in.
