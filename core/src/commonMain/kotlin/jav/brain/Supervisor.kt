@@ -588,6 +588,7 @@ class Supervisor(
             // wait for the checked decision instead of saying it early.
             if (CLAIM.containsMatchIn(s) && !COMMAND.containsMatchIn(text) && !AGAIN.containsMatchIn(text)) return@early
             if (YOUR_NAME.containsMatchIn(text)) return@early   // checked first (who-is-who mix-ups)
+            if (RUN_WORKFLOW.containsMatchIn(text)) return@early   // run directly (workflowAsked)
             if (MATH_ASK.containsMatchIn(text) || UnitConvert.parseAsk(text) != null || CALC_WORDS.containsMatchIn(text)) return@early   // checked against the calculator first
             if (webOn && SEARCH_ASK.containsMatchIn(text)) return@early   // may become a search (the model answers from memory)
             saidEarly = s; scope.launch { say(u.sessionId, s, kind) }
@@ -621,6 +622,7 @@ class Supervisor(
             return
         }
         heardOnNow = u.deviceId
+        heardTextNow = text
         var d: Decision = guard(first, heard = text, heardOn = u.deviceId)
         lastActivity = clock()
         if (!d.addressed) {
@@ -631,6 +633,10 @@ class Supervisor(
             _state.value = "idle"
             return
         }
+
+        // "Run the X workflow" (owner: the phone's 2B listed folders and apps instead, and "Wake PC" came out "WakeBC"):
+        // the closest workflow name runs directly, whatever the model planned.
+        workflowAsked(text)?.let { d = it }
 
         // Addressed: work in steps. Each step: say (a progress update, or the answer on the last step), run its
         // actions, and if it said "continue", read the results and think again; up to maxSteps.
@@ -845,6 +851,14 @@ class Supervisor(
             "ai.tell" -> a0.copy(args = JsonObject(a0.args + ("from" to kotlinx.serialization.json.JsonPrimitive("Jav on ${config.deviceId}"))))
             else -> a0
         }
+        // No typing into a terminal Jav opened itself unless the owner asked for typing: that's running commands, which
+        // the model never may (process.run is hidden).
+        if ((a.action == "input.text" || a.action == "input.key") && clock() - terminalOpenedAt < 120_000 && !TYPE_WORDS.containsMatchIn(heardTextNow)) {
+            log(LogLevel.WARN, "blocked ${a.action} into a terminal Jav opened: \"$heardTextNow\"")
+            return ActionOutcome(a.device, a.action, false, error = "not typing into a terminal: commands can't be run that way")
+        }
+        if (a.action == "launch.app" && TERMINAL_APP.containsMatchIn((a.args["name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()))
+            terminalOpenedAt = clock()
         if (a.action.startsWith("workflows.")) {
             // Position 0 = the first (the 4B counted from 0); create on a taken name says what to use instead.
             val fixed = listOf("at", "to", "from", "number").fold(a.args) { o, k ->
@@ -1132,6 +1146,10 @@ class Supervisor(
 
     /** The device the owner is talking on in this turn (VA's deviceId; "" = this brain's own). */
     @Volatile private var heardOnNow = ""
+    /** What the owner said in this turn (the terminal guard). */
+    @Volatile private var heardTextNow = ""
+    /** When this brain last opened a terminal app (owner's log: the 4B opened kitty and typed "workflows run wake-pc" + Enter). */
+    @Volatile private var terminalOpenedAt = 0L
 
     /**
      * clipboard.share {from?} (owner: "upload my clipboard to all my devices"): reads the clipboard of [from] (default:
@@ -1649,6 +1667,34 @@ class Supervisor(
     private fun PlannedAction.isPlaceholderWeb() = (action.startsWith("web.") || action == "browser.open" || action == "url.open") &&
         args.values.any { v -> PLACEHOLDER_URL.containsMatchIn((v as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()) }
     private val PLACEHOLDER_URL = Regex("""\bexample\.(com|org|net)\b|\byour-?(site|domain|server)\.""", RegexOption.IGNORE_CASE)
+    private val TERMINAL_APP = Regex("""\b(kitty|konsole|terminal|xterm|alacritty|wezterm|foot|gnome-terminal|ptyxis|tilix|terminator|yakuake|cmd|powershell|termux)\b""", RegexOption.IGNORE_CASE)
+    private val TYPE_WORDS = Regex("""\b(type|typing|write|enter|press|paste)\b""", RegexOption.IGNORE_CASE)
+    private val RUN_WORKFLOW = Regex("""\b(?:run|start|do|play|execute|launch)\s+(?:the\s+|my\s+)?(?:(?:work\s?flow|routine)\s+(?:called\s+|named\s+)?(?<a>[\w' -]{1,40}?)|(?<b>[\w' -]{1,40}?)\s+(?:work\s?flow|routine))\b""", RegexOption.IGNORE_CASE)
+
+    /** The owner asked to run a workflow by name: workflows.run on the closest name (spelling or hearing slips allowed). */
+    private suspend fun workflowAsked(text: String): Decision? {
+        val m = RUN_WORKFLOW.find(text) ?: return null
+        val said = (m.groups["a"]?.value ?: m.groups["b"]?.value).orEmpty()
+            .replace(Regex("""\b(please|now|again|for me|jav|javy|jamey|jamie|jay)\b""", RegexOption.IGNORE_CASE), " ").trim()
+        if (said.isBlank()) return null
+        refreshDevices(force = false)
+        // Not there / no such name: said plainly (owner's log: offline, the 4B "ran" it by typing into a terminal).
+        fun cant(say: String) = Decision(addressed = true, reasoning = "can't run the workflow $said", intent = "run workflow $said",
+            possible = false, say = say, then = "listen")
+        val dev = _devices.value.firstOrNull { it.connected && "workflows.run" in it.actions && "workflows.list" in it.actions }
+            ?: return cant("I can't reach your workflows right now.")
+        val listed = act(PlannedAction(dev.name, "workflows.list"))
+        if (!listed.ok) return cant("I couldn't read your workflows: ${listed.error}")
+        val names = (listed.data?.get("workflows") as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull {
+            ((it as? JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+        val best = closestName(said, names) ?: return cant(if (names.isEmpty()) "You don't have any workflows yet."
+            else "I don't have a workflow called $said. You have: ${names.joinToString(", ")}.")
+        log(LogLevel.INFO, "run workflow \"$said\" → \"$best\" (direct)")
+        return Decision(addressed = true, reasoning = "run the workflow $best", intent = "run workflow $best",
+            say = "Running $best.", then = "listen",
+            actions = listOf(PlannedAction(dev.name, "workflows.run", buildJsonObject { put("name", kotlinx.serialization.json.JsonPrimitive(best)) })))
+    }
+
     private val RENAME_WORDS = Regex("""\b(rename|re-name|call it|name it|change (its|the) name|new name)\b""", RegexOption.IGNORE_CASE)
     private val FORGET = Regex("""\b(forget|remove|delete|erase)\b""", RegexOption.IGNORE_CASE)
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
@@ -1844,4 +1890,26 @@ internal fun parseSeconds(text: String): Double? {
         val v = p.groupValues[1].replace(',', '.').toDouble()
         when (p.groupValues[2].first()) { 'h' -> v * 3600; 'm' -> v * 60; else -> v }
     }
+}
+
+/** The workflow name closest to what was heard: the same letters, one holding the other, else a few letters off. */
+internal fun closestName(said: String, names: List<String>): String? {
+    fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+    val q = norm(said).ifEmpty { return null }
+    names.firstOrNull { norm(it) == q }?.let { return it }
+    names.filter { norm(it).contains(q) || q.contains(norm(it)) }.singleOrNull()?.let { return it }
+    fun dist(a: String, b: String): Int {
+        var prev = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val cur = IntArray(b.length + 1); cur[0] = i
+            for (j in 1..b.length) cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+            prev = cur
+        }
+        return prev[b.length]
+    }
+    val scored = names.map { it to dist(q, norm(it)) }.sortedBy { it.second }
+    val top = scored.firstOrNull() ?: return null
+    if (top.second > maxOf(2, q.length / 3)) return null
+    if (scored.getOrNull(1)?.second == top.second) return null   // two as close: ask
+    return top.first
 }

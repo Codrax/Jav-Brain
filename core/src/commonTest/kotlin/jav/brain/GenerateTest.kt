@@ -227,7 +227,7 @@ class WorkflowsTest {
         val calls = mutableListOf<String>()
         override suspend fun devices() = listOf(
             DeviceInfo("u1", "PC", "linux", true, listOf("media", "filesystem"), listOf("media.key", "filesystem.create", "filesystem.read")),
-            DeviceInfo("w1", "workflows", "workflows", true, listOf("workflows"), listOf("workflows.run", "workflows.export", "workflows.delete", "workflows.import")),
+            DeviceInfo("w1", "workflows", "workflows", true, listOf("workflows"), listOf("workflows.run", "workflows.export", "workflows.delete", "workflows.import", "workflows.list")),
         )
         override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
             calls += "$action $args"
@@ -238,6 +238,8 @@ class WorkflowsTest {
                                  {"text": "d"}, {"text": "e"}, {"type": "action", "action": "media.key", "args": {"key": "play"}}]}""") as JsonObject)
                 "workflows.export" -> ActionOutcome("workflows", action, true, buildJsonObject {
                     put("name", JsonPrimitive("Morning")); put("file", JsonPrimitive("morning.json")); put("text", JsonPrimitive("{\"name\":\"Morning\"}\n")) })
+                "workflows.list" -> ActionOutcome("workflows", action, true, kotlinx.serialization.json.Json.parseToJsonElement(
+                    """{"workflows": [{"name": "Wake PC", "steps": 2}, {"name": "Morning", "steps": 7}]}""") as JsonObject)
                 "filesystem.read" -> ActionOutcome("PC", action, true, buildJsonObject { put("text", JsonPrimitive("{\"name\":\"Night\",\"steps\":[]}")) })
                 "filesystem.create" -> ActionOutcome("PC", action, true, buildJsonObject { put("path", JsonPrimitive("/home/me/Downloads/morning.json")) })
                 else -> ActionOutcome("PC", action, true, buildJsonObject { put("done", JsonPrimitive(true)) })
@@ -335,6 +337,55 @@ class WorkflowsTest {
         withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
         assertTrue(llm.prompts.none { p -> p.messages.any { it.content.contains("example.com") && it.content.startsWith("Results:") } },
             llm.prompts.last().messages.last().content)
+    }
+
+    // Owner's phone log: the 2B listed folders and apps for "run my Wake PC workflow", heard as "WakeBC".
+    @Test fun runWorkflowGoesDirect() = runBlocking {
+        val gw = WfGateway()
+        val llm = FakeLlm { p ->
+            val last = p.messages.last().content
+            if (last.startsWith("The workflow is done")) """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}"""
+            else if (last.startsWith("Results:")) """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "Opening your workflows.", "then": "continue", "actions": [{"device": "PC", "action": "filesystem.create", "args": {"path": "~", "text": ""}}]}"""
+        }
+        val b = brain(gw, llm)
+        b.start(); b.input("Hey Jamie, please run my WakeBC workflow.")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(gw.calls.any { it.startsWith("workflows.run") && "Wake PC" in it }, gw.calls.toString())
+        // Straight to the run: nothing the model planned ran before it (the fake run's text steps come after).
+        assertEquals(listOf("workflows.list", "workflows.run"), gw.calls.take(2).map { it.substringBefore(" ") }, gw.calls.toString())
+    }
+
+    // Owner's log: offline, the 4B "ran" the workflow by opening kitty and typing into it.
+    @Test fun noWorkflowsServerSaysSo() = runBlocking {
+        val gw = object : DeviceGateway {
+            val calls = mutableListOf<String>()
+            override suspend fun devices() = listOf(DeviceInfo("u1", "PC", "linux", true, listOf("launch", "input"), listOf("launch.app", "input.text", "input.key")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+                calls += "$action $args"; return ActionOutcome("PC", action, true, buildJsonObject { put("done", JsonPrimitive(true)) })
+            }
+        }
+        val llm = FakeLlm { """{"addressed": true, "say": "Running it.", "then": "listen", "actions": [{"device": "PC", "action": "launch.app", "args": {"name": "kitty"}}, {"device": "PC", "action": "input.text", "args": {"text": "workflows run wake-pc"}}]}""" }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, run my Wake PC workflow")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(gw.calls.isEmpty(), gw.calls.toString())
+        assertEquals("I can't reach your workflows right now.", b.turns.value.first().steps.first().say)
+        // And typing into a terminal it just opened is refused.
+        val llm2 = FakeLlm { p -> if (p.messages.last().content.startsWith("Results:")) """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}"""
+            else """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "PC", "action": "launch.app", "args": {"name": "kitty"}}, {"device": "PC", "action": "input.text", "args": {"text": "rm -rf x"}}]}""" }
+        val b2 = brain(gw, llm2)
+        b2.start(); b2.input("Jav, clean up my temp folder")
+        withTimeout(5_000) { while (b2.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(gw.calls.none { it.startsWith("input.text") }, gw.calls.toString())
+    }
+
+    @Test fun closestWorkflowName() {
+        val names = listOf("Wake PC", "Morning routine", "Night")
+        assertEquals("Wake PC", closestName("WakeBC", names))
+        assertEquals("Morning routine", closestName("morning", names))
+        assertEquals("Night", closestName("nights", names))
+        assertEquals(null, closestName("shopping list", names))
     }
 
     @Test fun deleteNeedsDeleteWords() = runBlocking {

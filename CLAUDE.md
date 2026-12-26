@@ -290,3 +290,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   One change = add_step / move_step / remove_step / change_step (owner: whole rewrites with set turned device actions into
   words; the server now keeps lines sent back unchanged). Import: the brain reads the file (filesystem.read on the
   device the owner talks on) and sends its text to workflows.import.
+- **Run workflow directly** (owner's logs: the phone's 2B listed folders and apps, the PC's 4B opened kitty and typed
+  "workflows run wake-pc"; "Wake PC" was heard as "WakeBC"): "run (my / the) X workflow" / "run workflow X" (RUN_WORKFLOW)
+  becomes workflows.run on the closest name (`closestName`: same letters, one inside the other, else edit distance ≤ max(2,
+  len/3), a tie asks) whatever the model planned; no server / no such name → said plainly, nothing done. Typing
+  (input.text / input.key) into a terminal Jav opened in the last 2 min needs typing words (TYPE_WORDS).
