@@ -78,6 +78,8 @@ data class Step(
     val possible: Boolean = true,
     val then: String = "listen",
     val ms: Long = 0,
+    /** The workflow step this is, "2. Pause the music" (owner: shown numbered in the output); "" otherwise. */
+    val label: String = "",
 )
 
 @Serializable

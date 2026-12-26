@@ -274,7 +274,12 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 
 - **Workflows** (owner: named step-by-step routines; run, create, change, rename, duplicate, delete and export them by voice):
   the Jav-Workflows server is a proxy device (platform `workflows`, kind "the owner's workflows") whose `workflows.*` actions
-  the model calls directly (hints in Tools.kt; `workflows.set` is the editor's and hidden). `workflows.run` returns the lines;
-  the brain tells the model to do them in order and allows one more step per line (`workflowSteps`, ≤ 30 on top of maxSteps),
-  and repeated actions inside that turn are allowed. `workflows.export {name, path}` saves the file with filesystem.create on
+  the model calls directly (hints in Tools.kt; `workflows.set` is the editor's and hidden). `workflows.run` hands the steps to
+  `runWorkflow` (owner): each is a Step labelled "N. …" (`Step.label`, shown numbered in Javy's output, not spoken); exact
+  action steps run directly without the model (device "" = the one the owner talks on / this Jav for its own actions); steps
+  in words and IF go to the model (≤ 3 rounds each, with what ran so far); at the end the model reads the whole report and
+  answers. Workflow steps don't count towards maxSteps. `workflows.export {name, path}` saves the file with filesystem.create on
   the device the owner talks on (else a computer; default ~/Downloads/<name>.json). `workflows.delete` needs delete words.
+- **Waiting** (owner, with the calculators): `time.wait {seconds}` (≤ 1 h; "2 minutes", "1m30s" read) and
+  `time.wait_until {condition, check?, device?, every?, max?}` on "this Jav": every `every` s (default 10) it reads `check`
+  (or what's playing everywhere) and asks the model apart from the conversation, grammar-forced yes / no; up to `max` min.

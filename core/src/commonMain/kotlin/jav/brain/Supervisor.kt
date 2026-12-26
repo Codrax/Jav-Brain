@@ -89,9 +89,11 @@ class Supervisor(
     private val memory = ConversationMemory { config.historyTurns }
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
-        listOf("conversation", "math", "units", "random") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
-        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate") + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
+        listOf("conversation", "math", "units", "random", "time") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
+        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until") + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
             (if (llm.canSee) listOf("screen.look") else emptyList()) + appActions.keys)
+    /** This Jav as a device (its own actions: math.calc, weather.get, time.wait…), for the app's workflow editor. */
+    fun selfDevice(): DeviceInfo = self
     private val webOn get() = config.searchEngine != "off"
     private val web = WebSearch { config }
     private val online = Online({ config }, clock)
@@ -656,6 +658,17 @@ class Supervisor(
                 outcomes += results
             }
             steps += Step(n, d.reasoning, d.say, d.actions, results, d.possible, d.then, clock() - stepStart)
+            // "Run workflow X" (owner): the brain goes through its steps itself, numbered in the output; exact actions run
+            // directly, the model only does steps in words / IF and reads the results at the end.
+            var workflowReport: String? = null
+            pendingWorkflow?.let { wf ->
+                pendingWorkflow = null
+                val before = steps.size
+                val r = runWorkflow(wf, u, turnId, steps, outcomes, text, early)
+                workflowSteps += steps.size - before
+                anyFailed = anyFailed || r.second
+                workflowReport = r.first
+            }
             val failed = results.filter { !it.ok }
             anyFailed = anyFailed || failed.isNotEmpty()
             // Another step if the model asked for one, if something failed and it hasn't explained it yet, or if it read
@@ -664,7 +677,7 @@ class Supervisor(
                 (results.any { it.ok && it.action in ActionHints.reads } || PROGRESS.containsMatchIn(d.say))
             if (unanswered) log(LogLevel.DEBUG, "step $n read something but didn't answer: one more step")
             var added = takeAdded()
-            var again = d.then == "continue" || failed.isNotEmpty() || unanswered || added.isNotEmpty()
+            var again = d.then == "continue" || failed.isNotEmpty() || unanswered || added.isNotEmpty() || workflowReport != null
             if (!again && config.interrupt == "add") {
                 // Done, unless the owner goes on: the turn shows as done meanwhile.
                 update(turnId) { it.copy(status = "done", decision = d, outcomes = outcomes, rounds = steps.size, steps = steps.toList(), suggestions = suggestionsFor(d, outcomes, steps)) }
@@ -682,7 +695,9 @@ class Supervisor(
             _state.value = "thinking"
             update(turnId) { it.copy(status = "step ${n + 1}: thinking", steps = steps.toList()) }
             stepStart = clock()
-            val res = Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
+            val res = if (workflowReport != null) Msg("user", "The workflow is done. What happened:\n$workflowReport\n" +
+                "Look at the results and tell the owner in one short sentence how it went (what failed, if anything). No more actions unless a step clearly needs one.")
+            else Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
                 "${r.device} ${r.action}: " + if (r.ok) ((if (r.action == "window.list") windowSummary(r.data) else null)
                     ?: Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images" - "sites") })).take(2_500) else "FAILED: ${r.error}"
             }) + (if (added.isEmpty()) "" else "\n" + addedNote(added)) + when {
@@ -703,8 +718,7 @@ class Supervisor(
             // The same action with the same arguments twice in one request: already done (owner: "open settings" took
             // ten screenshots, the 4B repeated screenshot.save every step).
             val done = steps.flatMap { it.actions }.map { "${it.device}|${it.action}|${it.args}" }.toSet()
-            // A workflow being run may do the same thing twice (pause, …, pause again): its steps cap it instead.
-            val fresh = if (workflowSteps > 0) d.actions else d.actions.filter { "${it.device}|${it.action}|${it.args}" !in done }
+            val fresh = d.actions.filter { "${it.device}|${it.action}|${it.args}" !in done }
             if (fresh.size < d.actions.size) {
                 log(LogLevel.WARN, "dropped ${d.actions.size - fresh.size} repeated action(s) in one request")
                 d = d.copy(actions = fresh, then = if (fresh.isEmpty() && d.then == "continue") "listen" else d.then)
@@ -892,6 +906,8 @@ class Supervisor(
             }
             if (a.action == "clipboard.share") return shareClipboard(a.args)
             if (a.action == "random.generate") return generate(a.args)
+            if (a.action == "time.wait") return waitFor(a.args)
+            if (a.action == "time.wait_until") return waitUntil(a.args)
             if (a.action == "devices.capabilities") return ActionOutcome(self.name, a.action, true, buildJsonObject {
                 put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
             })
@@ -914,8 +930,138 @@ class Supervisor(
         return if (a.action == "workflows.run" || a.action == "workflows.export") afterWorkflow(a, r) else r
     }
 
-    /** Extra steps this turn may take: the lines of the workflows it runs (capped at 30). */
+    /** Steps this turn's workflow runs added (they don't count towards maxSteps). */
     @Volatile private var workflowSteps = 0
+
+    private class WorkflowStep(val line: String, val raw: JsonObject) {
+        private fun s(k: String) = (raw[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val action get() = s("action")
+        val device get() = s("device")
+        val isAction get() = s("type") == "action" || (s("type").isEmpty() && action.isNotEmpty())
+        val args get() = (raw["args"] as? JsonObject) ?: JsonObject(emptyMap())
+    }
+    private class WorkflowRun(val name: String, val steps: List<WorkflowStep>)
+    /** Set by workflows.run's result: the loop runs it right after that step. */
+    @Volatile private var pendingWorkflow: WorkflowRun? = null
+
+    /**
+     * Runs a workflow's steps in order (owner): each one is a Step labelled "N. …" in the turn (shown in the output). An
+     * exact action step runs directly, no model call (on its device; "" = the one the owner talks on, else one that has
+     * the action). A step in words or an IF goes to the model (up to 3 rounds, to read first), with what ran so far.
+     * Returns the report for the model's final look, and whether something failed.
+     */
+    private suspend fun runWorkflow(wf: WorkflowRun, u: Utterance, turnId: Long, steps: MutableList<Step>, outcomes: MutableList<ActionOutcome>,
+                                    heard: String, early: (String, String) -> Unit): Pair<String, Boolean> {
+        val report = mutableListOf<String>()
+        var failed = false
+        fun words(r: ActionOutcome) = if (r.ok) Readable.words(r.data?.let { JsonObject(it - "images" - "sites") }).take(600) else "FAILED: ${r.error}"
+        for ((i, st) in wf.steps.withIndex()) {
+            val label = "${i + 1}. ${st.line}"
+            val t = clock()
+            _state.value = "acting"
+            update(turnId) { it.copy(status = "workflow ${i + 1}/${wf.steps.size}", steps = steps + Step(steps.size + 1, label = label)) }
+            if (st.isAction) {
+                val pa = PlannedAction(workflowDevice(st.device, st.action), st.action, st.args)
+                val r = act(pa)
+                outcomes += r
+                failed = failed || !r.ok
+                steps += Step(steps.size + 1, actions = listOf(pa), outcomes = listOf(r), ms = clock() - t, label = label)
+                report += "$label → ${words(r)}"
+                continue
+            }
+            // In words or IF: the model does it (it may read something first: then up to 3 rounds).
+            var msg = Msg("user", "Running the workflow \"${wf.name}\", step ${i + 1} of ${wf.steps.size}: ${st.line}\n" +
+                (if (report.isEmpty()) "" else "Done so far: " + report.joinToString(" | ").take(1_500) + "\n") +
+                (if (st.line.startsWith("IF ")) "Check the condition (read something first if you need to, with then: continue); do the THEN part only if it holds. "
+                 else "Do only this step now, with your actions. ") + "then: listen once this step is done.")
+            var round = 0
+            while (round < 3) {
+                val next = decide(null, listOf(msg), early)
+                val nd = next.decision ?: run { report += "$label → the model gave no answer"; failed = true; null } ?: break
+                addHistory(msg, Msg("assistant", compact(nd)))
+                val d = guard(nd.copy(addressed = true), afterResults = true, heard = heard, heardOn = u.deviceId)
+                val results = d.actions.map { act(it) }
+                outcomes += results
+                failed = failed || results.any { !it.ok }
+                // Shown, not spoken (owner: the steps show in the output); the final answer is said at the end.
+                steps += Step(steps.size + 1, d.reasoning, d.say, d.actions, results, d.possible, d.then, clock() - t, label = if (round == 0) label else "")
+                update(turnId) { it.copy(status = "workflow ${i + 1}/${wf.steps.size}", steps = steps.toList()) }
+                round++
+                if (d.then != "continue" || results.isEmpty()) {
+                    report += "$label → " + (if (results.isEmpty()) d.say.ifBlank { "nothing to do" } else results.joinToString("; ") { "${it.action}: ${words(it)}" })
+                    break
+                }
+                msg = Msg("user", "Results: " + results.joinToString("; ") { "${it.device} ${it.action}: ${words(it)}" } +
+                    "\nFinish step ${i + 1} (${st.line}) now; then: listen.")
+                if (round == 3) report += "$label → " + results.joinToString("; ") { "${it.action}: ${words(it)}" }
+            }
+        }
+        return report.joinToString("\n") to failed
+    }
+
+    /** A workflow step's device: named, or the one the owner talks on, else this Jav (its own actions), else one that has it. */
+    private fun workflowDevice(named: String, action: String): String {
+        if (named.isNotBlank()) return named
+        if (action in self.actions) return self.name
+        val here = heardOnNow.ifBlank { config.deviceId }
+        val devs = _devices.value.filter { it.connected && action in it.actions }
+        return (devs.firstOrNull { it.name.equals(here, true) || it.model.equals(here, true) || it.uuid.equals(here, true) }
+            ?: devs.firstOrNull { it.kind == "computer" } ?: devs.firstOrNull())?.name ?: here.ifBlank { self.name }
+    }
+
+    /** time.wait {seconds} (owner: "wait 30 seconds"): up to an hour. "2 minutes" / "1m30s" read too. */
+    private suspend fun waitFor(args: JsonObject): ActionOutcome {
+        val raw = (args["seconds"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val sec = parseSeconds(raw) ?: return ActionOutcome(self.name, "time.wait", false, error = "how long? \"$raw\" isn't a time")
+        if (sec > 3600) return ActionOutcome(self.name, "time.wait", false, error = "at most an hour")
+        log(LogLevel.INFO, "time.wait ${sec}s")
+        delay((sec * 1000).toLong())
+        return ActionOutcome(self.name, "time.wait", true, buildJsonObject { put("waited", kotlinx.serialization.json.JsonPrimitive(spoken(sec))) })
+    }
+
+    /**
+     * time.wait_until {condition, check?, device?, every?, max?} (owner: "wait until the song ends", the AI checks): every
+     * [every] seconds (default 10) it reads [check] on [device] (or, with no check, what's playing on each device) and asks
+     * the model, apart from the conversation, whether [condition] holds now (yes / no). Up to [max] minutes (default 10, at
+     * most 60).
+     */
+    private suspend fun waitUntil(args: JsonObject): ActionOutcome {
+        fun arg(k: String) = (args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val condition = arg("condition").ifEmpty { return ActionOutcome(self.name, "time.wait_until", false, error = "wait until what?") }
+        val every = (parseSeconds(arg("every")) ?: 10.0).coerceIn(3.0, 600.0)
+        val maxMin = (parseSeconds(arg("max"))?.div(60) ?: arg("max").toDoubleOrNull() ?: 10.0).coerceIn(0.1, 60.0)
+        val check = arg("check")
+        val started = clock()
+        log(LogLevel.INFO, "time.wait_until \"$condition\" (check ${check.ifEmpty { "devices" }} every ${every}s, up to $maxMin min)")
+        var checks = 0
+        while (clock() - started < maxMin * 60_000) {
+            val now = if (check.isEmpty()) { ctxAt = 0; deviceContext(0) ?: "nothing reachable" }
+                else act(PlannedAction(workflowDevice(arg("device"), check), check, JsonObject(emptyMap()))).let { r ->
+                    if (r.ok) Readable.words(r.data?.let { JsonObject(it - "images" - "sites") }).take(1_500) else "the check failed: ${r.error}" }
+            checks++
+            if (conditionHolds(condition, now)) return ActionOutcome(self.name, "time.wait_until", true, buildJsonObject {
+                put("happened", kotlinx.serialization.json.JsonPrimitive(condition))
+                put("after", kotlinx.serialization.json.JsonPrimitive(spoken((clock() - started) / 1000.0)))
+                put("seen", kotlinx.serialization.json.JsonPrimitive(now.take(300)))
+            })
+            delay((every * 1000).toLong())
+        }
+        return ActionOutcome(self.name, "time.wait_until", false, error = "still not \"$condition\" after ${spoken(maxMin * 60)} ($checks checks)")
+    }
+
+    /** One yes / no question to the model, outside the conversation (grammar-forced). */
+    private suspend fun conditionHolds(condition: String, now: String): Boolean = try {
+        val r = llm.complete(Prompt("You check whether a condition is true right now from what the devices report. Answer yes or no.",
+            listOf(Msg("user", "Condition: $condition\nWhat the devices report now: $now\nIs the condition true now?"))),
+            "root ::= \"yes\" | \"no\"", 4, 0f)
+        r.text.trim().startsWith("yes", true)
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { log(LogLevel.WARN, "wait_until check: ${e.message}"); false }
+
+    private fun spoken(sec: Double): String {
+        val s = sec.roundToLongSafe()
+        return when { s < 60 -> "$s s"; s % 60 == 0L -> "${s / 60} min"; else -> "${s / 60} min ${s % 60} s" }
+    }
+    private fun Double.roundToLongSafe() = if (isNaN()) 0L else kotlin.math.round(this).toLong()
 
     /**
      * After the workflows server answered: workflows.run tells the model to do the lines now (and allows the steps for
@@ -928,14 +1074,13 @@ class Supervisor(
         when (a.action) {
             "workflows.run" -> {
                 val lines = (data["lines"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }.orEmpty()
-                workflowSteps = (workflowSteps + lines.size + 1).coerceAtMost(30)
-                log(LogLevel.INFO, "running workflow \"${s("name")}\": ${lines.size} steps")
+                val typed = (data["steps"] as? kotlinx.serialization.json.JsonArray)?.map { it as? JsonObject ?: JsonObject(emptyMap()) }.orEmpty()
+                val steps = lines.mapIndexed { i, line -> WorkflowStep(line.replace(Regex("""^\d+\.\s*"""), ""), typed.getOrNull(i) ?: JsonObject(emptyMap())) }.take(30)
+                log(LogLevel.INFO, "running workflow \"${s("name")}\": ${steps.size} steps")
+                pendingWorkflow = WorkflowRun(s("name"), steps)
                 return r.copy(data = buildJsonObject {
                     put("workflow", kotlinx.serialization.json.JsonPrimitive(s("name")))
-                    put("steps", kotlinx.serialization.json.JsonPrimitive(lines.joinToString(" | ")))
-                    put("now", kotlinx.serialization.json.JsonPrimitive("Do these steps in order with your actions (then: continue until the last one), " +
-                        "on the device a step names, else the one the owner is talking on. IF steps: check the condition (read something if needed) and do the THEN only when it holds. " +
-                        "Steps in words: do what they say. When all are done, tell the owner in one short sentence."))
+                    put("steps", kotlinx.serialization.json.JsonPrimitive("${steps.size}, being run one by one"))
                 })
             }
             "workflows.export" -> {
@@ -1648,3 +1793,16 @@ internal fun quietMinutes(text: String): Double? {
     return n * when { unit.startsWith("s") -> 1.0 / 60; unit.startsWith("h") -> 60.0; unit.startsWith("d") -> 1440.0; else -> 1.0 }
 }
 private val QUIET_TIME = Regex("""\b(\d+(?:[.,]\d+)?|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|forty[- ]five|half an?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\b""", RegexOption.IGNORE_CASE)
+
+/** "30", "30s", "2 minutes", "1m30s", "1.5 h" → seconds; null if it isn't a time. A bare number is seconds. */
+internal fun parseSeconds(text: String): Double? {
+    val t = text.trim().lowercase()
+    if (t.isEmpty()) return null
+    t.replace(',', '.').toDoubleOrNull()?.let { return it.takeIf { v -> v >= 0 } }
+    val parts = Regex("""(\d+(?:[.,]\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])""").findAll(t).toList()
+    if (parts.isEmpty()) return quietMinutes(t)?.times(60)
+    return parts.sumOf { p ->
+        val v = p.groupValues[1].replace(',', '.').toDouble()
+        when (p.groupValues[2].first()) { 'h' -> v * 3600; 'm' -> v * 60; else -> v }
+    }
+}

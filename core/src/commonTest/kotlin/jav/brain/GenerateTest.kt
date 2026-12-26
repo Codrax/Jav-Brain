@@ -233,7 +233,9 @@ class WorkflowsTest {
             calls += "$action $args"
             return when (action) {
                 "workflows.run" -> ActionOutcome("workflows", action, true, kotlinx.serialization.json.Json.parseToJsonElement(
-                    """{"name": "Morning", "lines": ["1. Pause the music", "2. a", "3. b", "4. c", "5. d", "6. e", "7. Play the music"]}""") as JsonObject)
+                    """{"name": "Morning", "lines": ["1. Pause the music", "2. a", "3. b", "4. c", "5. d", "6. e", "7. Play the music"],
+                       "steps": [{"type": "action", "action": "media.key", "device": "PC", "args": {"key": "pause"}}, {"text": "a"}, {"text": "b"}, {"text": "c"},
+                                 {"text": "d"}, {"text": "e"}, {"type": "action", "action": "media.key", "args": {"key": "play"}}]}""") as JsonObject)
                 "workflows.export" -> ActionOutcome("workflows", action, true, buildJsonObject {
                     put("name", JsonPrimitive("Morning")); put("file", JsonPrimitive("morning.json")); put("text", JsonPrimitive("{\"name\":\"Morning\"}\n")) })
                 "filesystem.create" -> ActionOutcome("PC", action, true, buildJsonObject { put("path", JsonPrimitive("/home/me/Downloads/morning.json")) })
@@ -245,23 +247,52 @@ class WorkflowsTest {
     private fun brain(gw: DeviceGateway, llm: FakeLlm) = Supervisor(BrainConfig(speculative = false), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
         object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
 
-    // Owner: "run workflow morning" does every step, even past maxSteps (6).
+    // Owner: "run workflow morning" goes through every step, numbered; exact actions run without the model, steps in
+    // words go to the model, and the model looks at the results at the end.
     @Test fun runDoesEveryStep() = runBlocking {
         val gw = WfGateway()
-        var n = 0
         val llm = FakeLlm { p ->
             val last = p.messages.last().content
             when {
-                !last.startsWith("Results:") -> """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "workflows", "action": "workflows.run", "args": {"name": "morning"}}]}"""
-                ++n < 8 -> """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "PC", "action": "media.key", "args": {"key": "pause"}}]}"""
-                else -> """{"addressed": true, "say": "Done.", "then": "listen", "actions": []}"""
+                last.startsWith("Running the workflow") -> """{"addressed": true, "say": "Next song.", "then": "listen", "actions": [{"device": "PC", "action": "media.key", "args": {"key": "next"}}]}"""
+                last.startsWith("The workflow is done") -> """{"addressed": true, "say": "Done.", "then": "listen", "actions": []}"""
+                else -> """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "workflows", "action": "workflows.run", "args": {"name": "morning"}}]}"""
             }
         }
         val b = brain(gw, llm)
         b.start(); b.input("Jav, run workflow morning")
         withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
-        assertTrue("Do these steps in order" in llm.prompts[1].messages.last().content)
-        assertEquals(7, gw.calls.count { it.startsWith("media.key") }, gw.calls.toString())
+        val keys = gw.calls.filter { it.startsWith("media.key") }
+        // 7 steps: 1 and 7 are actions (pause, play), 2–6 in words (each "next").
+        assertEquals(listOf("pause", "next", "next", "next", "next", "next", "play"), keys.map { it.substringAfter("\"key\":\"").substringBefore("\"") }, gw.calls.toString())
+        assertEquals(5, llm.prompts.count { it.messages.last().content.startsWith("Running the workflow") }, "only the steps in words ask the model")
+        val labels = b.turns.value.first().steps.map { it.label }.filter { it.isNotEmpty() }
+        assertEquals("1. Pause the music", labels.first()); assertEquals(7, labels.size)
+        assertTrue("7. Play the music → " in llm.prompts.last().messages.last().content)
+    }
+
+    // Owner: "wait until something happens, with the AI checking": each check reads the device, the model says yes / no.
+    @Test fun waitUntilAsksTheModel() = runBlocking {
+        val gw = WfGateway()
+        var checks = 0
+        val llm = FakeLlm { p ->
+            val last = p.messages.last().content
+            when {
+                last.startsWith("Condition:") -> if (++checks < 2) "no" else "yes"
+                last.startsWith("Results:") -> """{"addressed": true, "say": "It stopped.", "then": "listen", "actions": []}"""
+                else -> """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "this Jav", "action": "time.wait_until", "args": {"condition": "the music stopped", "check": "media.key", "device": "PC", "every": "3", "max": ""}}]}"""
+            }
+        }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, wait until the music stops")
+        withTimeout(15_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(2, checks)
+        assertTrue(b.turns.value.first().outcomes.any { it.action == "time.wait_until" && it.ok }, b.turns.value.first().outcomes.toString())
+    }
+
+    @Test fun parseSecondsReadsTimes() {
+        assertEquals(30.0, parseSeconds("30")); assertEquals(120.0, parseSeconds("2 minutes")); assertEquals(90.0, parseSeconds("1m30s"))
+        assertEquals(5400.0, parseSeconds("1.5 h")); assertEquals(null, parseSeconds("soon"))
     }
 
     @Test fun exportSavesAFile() = runBlocking {

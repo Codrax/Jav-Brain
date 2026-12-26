@@ -47,6 +47,7 @@ object ActionHints {
     val stringArgs: Map<String, List<String>> = mapOf(
         "launch.app" to listOf("name"),
         "knowledge.remember" to listOf("fact"),
+        "time.wait" to listOf("seconds"), "time.wait_until" to listOf("condition", "check", "device", "every", "max"),
         "workflows.run" to listOf("name"), "workflows.get" to listOf("name"), "workflows.delete" to listOf("name"),
         "workflows.rename" to listOf("name", "to"), "workflows.duplicate" to listOf("name", "to"),
         "workflows.create" to listOf("name", "steps"), "workflows.add_step" to listOf("name", "step", "at"),
@@ -130,6 +131,8 @@ object ActionHints {
         "android-message.list" to "",
         "launch.close" to "name: the app to close",
         "knowledge.remember" to "fact: one short sentence about the owner, third person",
+        "time.wait" to "seconds: how long, e.g. 30 or 2 minutes (at most an hour). For: wait / pause / sleep for a while (between steps)",
+        "time.wait_until" to "condition: what has to happen, in words (the song ended, the PC is idle); check: an action that reads it (media.info, window.list, usage.get…; empty = what's playing on each device); device: where to read it; every: seconds between checks (default 10); max: minutes to give up after (default 10) -> when it happened. For: wait until …",
         // Workflows (owner): named step-by-step routines on the workflows server.
         "workflows.list" to "-> the owner's workflows by name. For: what workflows do I have",
         "workflows.run" to "name: the workflow -> its steps; then do them in order, with your actions, one or more per step. For: run / start / do workflow X, do my X routine",
