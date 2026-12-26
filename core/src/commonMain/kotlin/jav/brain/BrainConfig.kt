@@ -94,6 +94,8 @@ data class BrainConfig(
      * interrupt are ignored and never shown as live text.
      */
     val interrupt: String = "keyword",
+    /** Home location for weather.get when no place is named ("Bucharest", "Cluj-Napoca, Romania"). Owner's setting. */
+    val location: String = "",
 )
 
 /**

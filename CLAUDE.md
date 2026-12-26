@@ -220,3 +220,15 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   within 2.5 s of Jav starting work still join (a pause mid-sentence). Javy: Settings → Interrupt.
 - Own voice: words written together but heard apart count ("WaterFox" said, "water fox" heard: it reopened Waterfox),
   live text is checked too, and an ignored transcript drops the speculative turn instead of answering its live text.
+- **Built-in tools on "this Jav"** (owner: math, units, exchange rates, weather): `math.calc {expression}` (MathEval: symbols or
+  spoken words, trig in degrees), `units.convert {value, from, to}` (UnitConvert, no money), `exchange.convert {amount, from, to}`
+  (ECB rates via api.frankfurter.dev, cached 1 h) and `weather.get {place}` (Open-Meteo; empty place = `BrainConfig.location`,
+  Javy: Settings → Location) in Online.kt; the last two only when web search isn't off. Guards: a calculation or a
+  conversion answered without the tool is worked out in code and said ("That's 391.") unless the model's number is within
+  0.5 %; no early or progress say for calculations; weather by web.search becomes weather.get; terminal.run needs command
+  words, process.end needs kill/end/stop words. On the S23's 2B all five kinds picked the right action.
+- **Reading pages** (owner: "it fails to read a lot of sites"): browser page-load headers, the article's text (JSON-LD
+  articleBody, else the biggest article/main, menu lines dropped), Wikipedia and Stack Exchange through their APIs; a site
+  that refuses gives its meta description, else an error telling the model to read another result or use the snippets.
+  Still refused: AccuWeather (Ktor sends no Accept-Encoding), NYT, IMDb, Reddit.
+

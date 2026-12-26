@@ -46,6 +46,12 @@ object ActionHints {
         "desktops.switch" to listOf("to"),
         "screen.look" to listOf("device", "question"),
         "web.read" to listOf("url"),
+        "math.calc" to listOf("expression"),
+        "weather.get" to listOf("place"),
+        "filesystem.search" to listOf("query", "path"),
+        "terminal.run" to listOf("command"),
+        "process.end" to listOf("name"),
+        "window.desktop" to listOf("match", "to"),
     )
 
     val enums: Map<String, Pair<String, List<String>>> = mapOf(
@@ -54,6 +60,14 @@ object ActionHints {
 
     val args = mapOf(
         "info.get" to "-> battery, memory, storage, OS",
+        "usage.get" to "-> how busy the device is right now: CPU, memory, GPU, network speed, temperatures, the busiest programs. For: CPU / RAM / GPU / network usage, why is it slow, what's using my CPU",
+        "weather.get" to "place: a city, or empty for the owner's home -> now and the next 7 days. For: weather, forecast, will it rain, how cold is it",
+        "exchange.convert" to "amount: a number (1 for just the rate), from, to: currencies (EUR, USD, RON, euros, lei, dollars…) -> today's rate and the amount converted. For: exchange rate, how much is 50 euros in lei",
+        "filesystem.search" to "query: words of the file's name or a pattern like *.pdf, path: where to look (empty = the home folder; a folder the owner names, e.g. ~/Documents) -> matching files, newest first. For: find / where is / search for a file",
+        "terminal.run" to "command: one shell command line, exactly what the owner asked to run -> its output. Only when the owner asks to run a command / use the terminal; never sudo",
+        "process.end" to "name: the program to end, every process of it (e.g. steam, waterfox). For: kill / terminate / force quit / end a program that's stuck; to just close it, window.close",
+        "units.convert" to "value: the number, from: its unit, to: the unit wanted, e.g. 26.2, miles, km / 100, fahrenheit, celsius / 5, cups, ml -> the converted value. Length, weight, volume, temperature, speed, area, time, data, energy, pressure, power (not money)",
+        "math.calc" to "expression: the calculation, e.g. 17*23, (4+5)/3, sqrt(2), 15% * 80, 2^10, 5!, sin(30) (degrees) -> the exact result. Use it for every calculation; never work out numbers yourself",
         "notify.show" to "title?, text",
         "browser.open" to "url: a web page",
         "launch.app" to "name: the app's name, e.g. WhatsApp, Kate, Spotify",
@@ -73,12 +87,13 @@ object ActionHints {
         "filesystem.move" to "from, to: full paths (~ = home); to may be a folder. Use paths from filesystem.list, never invented ones",
         "filesystem.create" to "path: a new file, e.g. ~/Downloads/notes.txt (~ = home), text: what's in it. For: make / write / create a (text) file",
         "filesystem.download" to "url: a web link, or pictures (every picture of the last search) or picture:N (one of them), to: a folder, e.g. ~/Downloads. For: save / download those images, that page, this file",
-        "web.search" to "query: search the web for facts you don't know or anything that changes (news, who won, weather, prices, scores, recent events) -> titles, snippets, links. Your memory is out of date for these: search",
-        "web.read" to "url: a link copied exactly from the search results (never a made-up address); read one page when the snippets aren't enough, at most once per question (weather and news: answer from the snippets)",
+        "web.search" to "query: search the web for facts you don't know or anything that changes (news, who won, prices, scores, recent events) -> titles, snippets, links. Your memory is out of date for these: search",
+        "web.read" to "url: a link copied exactly from the search results (never a made-up address); read one page when the snippets aren't enough, at most once per question (news: answer from the snippets); if it fails, read another result or answer from the snippets",
         "screen.look" to "device: whose screen (the one the owner is on unless they name another), question: what to find out -> what's on that screen now. For what's on my screen / read this / what does this error say / what am I looking at",
         "devices.capabilities" to "everything each device can do; check it before saying you can't do something",
         "input.text" to "text", "input.key" to "key e.g. ctrl+s", "input.tap" to "x, y",
-        "window.list" to "", "window.focus" to "match", "window.desktop" to "match, desktop",
+        "window.list" to "", "window.focus" to "match",
+        "window.desktop" to "match: the app or window (this = the active one), to: a desktop number (1 = first), its name, next or previous. For: move / send a window to another desktop",
         "window.minimize" to "match", "window.maximize" to "match", "window.geometry" to "match, x?, y?, width?, height?",
         "desktops.list" to "-> the virtual desktops and which one is shown",
         "desktops.switch" to "to: a desktop number (1 = first), its name, next or previous. For: switch / go to desktop N, next desktop",
@@ -113,6 +128,7 @@ object ActionHints {
         "info.get", "media.info", "android-contacts.search", "android-message.list", "clipboard.get",
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",
+        "usage.get", "math.calc", "units.convert", "weather.get", "exchange.convert", "filesystem.search", "terminal.run",
     )
 
     val hidden = setOf(

@@ -130,11 +130,70 @@ class WebSearch(private val config: () -> BrainConfig) {
         }.filter { it.title.isNotBlank() }.take(limit)
     }
 
-    /** A page as plain text (scripts, styles and markup dropped), for "read that page". */
+    /**
+     * A page as plain text for "read that page" (owner: it failed on a lot of sites). Sent like a browser's page load;
+     * the article's text, not its menus; Wikipedia and Stack Exchange through their APIs (Stack Overflow refuses
+     * readers). Sites that still refuse give their summary if the page has one, else an error that tells the model
+     * to read another result or answer from the snippets.
+     */
     suspend fun read(url: String, max: Int = 3000): String {
         val u = url.trim()
         require(u.startsWith("https://") || u.startsWith("http://")) { "not a web address: $u" }
-        return Html.text(get(u)).take(max)
+        val host = u.substringAfter("://").substringBefore('/').substringBefore(':').lowercase()
+        runCatching { wikipediaPage(u, host) }.getOrNull()?.let { return it.take(max) }
+        runCatching { stackExchangePage(u, host) }.getOrNull()?.let { return it.take(max) }
+        val r = http.get(u) {
+            header("User-Agent", agent)
+            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            header("Accept-Language", "en-US,en;q=0.5")
+            header("Sec-Fetch-Dest", "document"); header("Sec-Fetch-Mode", "navigate"); header("Sec-Fetch-Site", "none"); header("Sec-Fetch-User", "?1")
+            header("Upgrade-Insecure-Requests", "1")
+        }
+        val status = r.status.value
+        val body = runCatching { r.bodyAsText() }.getOrDefault("")
+        val text = if (status in 200..299) Html.article(body) else ""
+        val wall = status in setOf(202, 401, 403, 429, 503) || Regex("(?i)captcha|just a moment\\.\\.\\.|enable javascript|are you a robot|access denied").containsMatchIn(body.take(20_000)) && text.length < 600
+        if (!wall && text.length >= 200) return text.take(max)
+        val summary = Html.description(body)
+        if (summary.length >= 40) return "(only the page's summary could be read) $summary"
+        val why = when {
+            status !in 200..299 -> "$host refuses automated readers ($status)"
+            wall -> "$host shows a robot check instead of the page"
+            else -> "$host builds its page with JavaScript, there's no text to read"
+        }
+        throw IllegalStateException("$why: read another result's link, or answer from the search snippets")
+    }
+
+    /** en.wikipedia.org/wiki/Title → the article as plain text (the API, not the page). */
+    private suspend fun wikipediaPage(u: String, host: String): String? {
+        if (!host.endsWith("wikipedia.org") || "/wiki/" !in u) return null
+        val title = u.substringAfter("/wiki/").substringBefore('#').substringBefore('?')
+        val o = BrainJson.parseToJsonElement(get("https://$host/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1&format=json&titles=$title")) as JsonObject
+        val page = ((o["query"] as? JsonObject)?.get("pages") as? JsonObject)?.values?.firstOrNull() as? JsonObject ?: return null
+        return page["extract"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    }
+
+    /** stackoverflow.com/questions/123 (and the other Stack Exchange sites) → the question and its best answers. */
+    private suspend fun stackExchangePage(u: String, host: String): String? {
+        val site = when {
+            host.endsWith("stackoverflow.com") -> "stackoverflow"
+            host.endsWith(".stackexchange.com") -> host.removeSuffix(".stackexchange.com").removePrefix("www.")
+            host in setOf("superuser.com", "serverfault.com", "askubuntu.com", "www.superuser.com", "www.serverfault.com", "www.askubuntu.com") -> host.removePrefix("www.").removeSuffix(".com")
+            else -> return null
+        }
+        val id = Regex("/(?:questions|q|a)/(\\d+)").find(u)?.groupValues?.get(1) ?: return null
+        val api = "https://api.stackexchange.com/2.3"
+        fun items(json: String) = ((BrainJson.parseToJsonElement(json) as JsonObject)["items"] as? JsonArray).orEmpty().map { it as JsonObject }
+        val q = items(get("$api/questions/$id?site=$site&filter=withbody")).firstOrNull() ?: return null
+        val answers = items(get("$api/questions/$id/answers?site=$site&sort=votes&order=desc&pagesize=2&filter=withbody"))
+        fun body(o: JsonObject) = Html.text(o["body"]?.jsonPrimitive?.contentOrNull ?: "")
+        return buildString {
+            appendLine("Question: " + Html.text(q["title"]?.jsonPrimitive?.contentOrNull ?: "")); appendLine(body(q).take(800))
+            answers.forEachIndexed { i, a ->
+                val accepted = a["is_accepted"]?.jsonPrimitive?.contentOrNull == "true"
+                appendLine(); appendLine("Answer ${i + 1}" + (if (accepted) " (accepted)" else "") + ", score ${a["score"]?.jsonPrimitive?.contentOrNull}:"); appendLine(body(a))
+            }
+        }
     }
 
     companion object {
@@ -182,6 +241,31 @@ object Html {
         n?.let { runCatching { buildString { appendCodePoint(it) } }.getOrNull() } ?: m.value
     }.replace("&nbsp;", " ").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
         .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+    private val CHROME = Regex("""<(header|aside|form|button|iframe|template|select|dialog)\b.*?</\1>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val ARTICLE_BODY = Regex(""""articleBody"\s*:\s*"((?:[^"\\]|\\.){200,})"""")
+
+    /**
+     * The readable part of a page: a news site's articleBody (JSON-LD) when there is one, else the biggest <article>,
+     * else <main>, else the body; menus, headers, forms dropped; lines of one or two words (menu items) dropped.
+     */
+    fun article(html: String): String {
+        ARTICLE_BODY.find(html)?.let { m ->
+            return runCatching { (BrainJson.parseToJsonElement("\"" + m.groupValues[1] + "\"") as kotlinx.serialization.json.JsonPrimitive).content }.getOrNull() ?: entities(m.groupValues[1])
+        }
+        val clean = CHROME.replace(DROP.replace(html, " "), " ")
+        fun inside(tag: String) = Regex("""<$tag\b[^>]*>(.*?)</$tag>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .findAll(clean).map { it.groupValues[1] }.maxByOrNull { it.length }
+        val part = inside("article")?.takeIf { it.length > 1500 } ?: inside("main")?.takeIf { it.length > 1500 } ?: clean
+        return text(part).lines().filter { l -> l.split(' ').size >= 4 || l.any { it.isDigit() } }.joinToString("\n")
+    }
+
+    /** The page's own summary (meta description / og:description), for pages that can't be read. */
+    fun description(html: String): String {
+        val metas = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html.take(200_000)).map { it.value }
+        val m = metas.firstOrNull { Regex("""(name|property)\s*=\s*["'](og:)?description["']""", RegexOption.IGNORE_CASE).containsMatchIn(it) } ?: return ""
+        return entities(Regex("""content\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE).find(m)?.groupValues?.get(1) ?: "").trim()
+    }
 
     fun text(html: String): String = entities(TAG.replace(BLOCK.replace(DROP.replace(html, " "), "\n"), ""))
         .lines().map { it.replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() }.joinToString("\n")

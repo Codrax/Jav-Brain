@@ -1,5 +1,7 @@
 package jav.brain
 
+import kotlin.math.abs
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -87,11 +89,12 @@ class Supervisor(
     private val memory = ConversationMemory { config.historyTurns }
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
-        listOf("conversation") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web") else emptyList()),
-        listOf("conversation.reset", "devices.capabilities", "clipboard.share") + (if (webOn) listOf("web.search", "web.read") else emptyList()) +
+        listOf("conversation", "math", "units") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
+        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert") + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
             (if (llm.canSee) listOf("screen.look") else emptyList()) + appActions.keys)
     private val webOn get() = config.searchEngine != "off"
     private val web = WebSearch { config }
+    private val online = Online({ config }, clock)
     /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings); they get the action's args. */
     @Volatile var appActions: Map<String, suspend (JsonObject) -> Unit> = emptyMap()
     @Volatile private var resetAfterTurn = false
@@ -511,6 +514,7 @@ class Supervisor(
             // wait for the checked decision instead of saying it early.
             if (CLAIM.containsMatchIn(s) && !COMMAND.containsMatchIn(text) && !AGAIN.containsMatchIn(text)) return@early
             if (YOUR_NAME.containsMatchIn(text)) return@early   // checked first (who-is-who mix-ups)
+            if (MATH_ASK.containsMatchIn(text) || UnitConvert.parseAsk(text) != null || CALC_WORDS.containsMatchIn(text)) return@early   // checked against the calculator first
             if (webOn && SEARCH_ASK.containsMatchIn(text)) return@early   // may become a search (the model answers from memory)
             saidEarly = s; scope.launch { say(u.sessionId, s, kind) }
         }
@@ -765,6 +769,33 @@ class Supervisor(
                 } catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
             }
             if (a.action == "screen.look") return look(a.args)
+            if (a.action == "weather.get" || a.action == "exchange.convert") {
+                fun arg(k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                return try {
+                    val text = if (a.action == "weather.get") online.weather(arg("place"))
+                        else online.exchange(arg("amount").replace(",", "").toDoubleOrNull() ?: 1.0, arg("from"), arg("to"))
+                    log(LogLevel.INFO, "${a.action}: ${text.lineSequence().first()}")
+                    ActionOutcome(self.name, a.action, true, buildJsonObject { put("result", kotlinx.serialization.json.JsonPrimitive(text)) })
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
+            }
+            if (a.action == "units.convert") {
+                fun arg(k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                return try {
+                    val v = arg("value").replace(",", "").toDoubleOrNull() ?: runCatching { MathEval.eval(arg("value")) }.getOrNull()
+                        ?: throw UnitConvert.UnitException("no number in \"${arg("value")}\"")
+                    val r = UnitConvert.convert(v, arg("from"), arg("to"))
+                    log(LogLevel.INFO, "units.convert: ${arg("value")} ${arg("from")} = $r")
+                    ActionOutcome(self.name, a.action, true, buildJsonObject { put("result", kotlinx.serialization.json.JsonPrimitive("${arg("value")} ${arg("from")} = $r")) })
+                } catch (e: UnitConvert.UnitException) { ActionOutcome(self.name, a.action, false, error = e.message ?: "can't convert") }
+            }
+            if (a.action == "math.calc") {
+                val expr = (a.args["expression"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                return try {
+                    val r = MathEval.calc(expr)
+                    log(LogLevel.INFO, "math.calc: $expr = $r")
+                    ActionOutcome(self.name, a.action, true, buildJsonObject { put("expression", kotlinx.serialization.json.JsonPrimitive(expr)); put("result", kotlinx.serialization.json.JsonPrimitive(r)) })
+                } catch (e: MathEval.MathException) { ActionOutcome(self.name, a.action, false, error = "can't calculate \"$expr\": ${e.message}") }
+            }
             if (a.action == "clipboard.share") return shareClipboard(a.args)
             if (a.action == "devices.capabilities") return ActionOutcome(self.name, a.action, true, buildJsonObject {
                 put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
@@ -1078,6 +1109,46 @@ class Supervisor(
                     then = "continue", say = "Looking it up.", possible = true)
             }
         }
+        // A calculation answered without the calculator (owner: Jav should solve math; small models get numbers wrong):
+        // worked out here, and said unless the model already said that number.
+        // The same for unit conversions ("26.2 miles in km").
+        if (heard != null && d.addressed && !afterResults && d.actions.isEmpty()) {
+            val calc = if (MATH_ASK.containsMatchIn(heard)) mathSpan(heard) else null
+            val conv = if (calc == null) UnitConvert.fromSpeech(heard) else null
+            (calc ?: conv)?.let { (what, r) ->
+                val target = r.substringBefore(' ').toDoubleOrNull()
+                val said = Regex("-?[\\d,]*\\.?\\d+").findAll(d.say).mapNotNull { it.value.replace(",", "").toDoubleOrNull() }.toList()
+                // Close enough counts (the model rounding 3.333333333 to 3.33 is fine).
+                if (target == null || said.none { abs(it - target) <= abs(target) * 0.005 + 1e-9 }) {
+                    log(LogLevel.WARN, "\"$what\" = $r, the model said \"${d.say}\": fixed")
+                    d = d.copy(say = "That's $r.", possible = true, intent = "chat")
+                }
+            }
+        }
+        // The weather is weather.get, not a web search (the models searched for it; snippets are vague).
+        if (heard != null && webOn && d.addressed && WEATHER_ASK.containsMatchIn(heard) && d.actions.any { it.action == "web.search" } &&
+            d.actions.none { it.action == "weather.get" }) {
+            val place = PLACE.find(heard)?.groupValues?.get(1)?.trim().orEmpty()
+            log(LogLevel.WARN, "weather by web search → weather.get \"$place\"")
+            d = d.copy(actions = d.actions.map { if (it.action == "web.search") PlannedAction(self.name, "weather.get", buildJsonObject { put("place", kotlinx.serialization.json.JsonPrimitive(place)) }) else it })
+        }
+        // Calculations are instant: no progress update on their step (the 2B said its own guess of the result as one).
+        if (d.then == "continue" && d.actions.isNotEmpty() && d.actions.all { it.action == "math.calc" || it.action == "units.convert" } && d.say.isNotBlank())
+            d = d.copy(say = "")
+        // The command line only when the owner asks to run a command (a 4B once improvised a shell command for a call), and
+        // ending a program only with a word for it.
+        if (heard != null && d.actions.any { it.action == "terminal.run" } && !TERMINAL_WORDS.containsMatchIn(heard)) {
+            log(LogLevel.WARN, "blocked terminal.run: \"$heard\" doesn't ask to run a command")
+            val kept = d.actions.filter { it.action != "terminal.run" }
+            d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
+                say = if (kept.isEmpty()) "I'd need you to ask me to run a command for that." else d.say)
+        }
+        if (heard != null && d.actions.any { it.action == "process.end" } && !END_WORDS.containsMatchIn(heard)) {
+            log(LogLevel.WARN, "blocked process.end: \"$heard\" doesn't ask to end a program")
+            val kept = d.actions.filter { it.action != "process.end" }
+            d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
+                say = if (kept.isEmpty()) "Sorry, I'm not sure what to do there." else d.say)
+        }
         // A screenshot needs the word (owner: "open Javy settings" ran screenshot.save six times, copied from earlier turns).
         if (heard != null && d.actions.any { it.action.startsWith("screenshot.") } && !SCREENSHOT_WORDS.containsMatchIn(heard)) {
             log(LogLevel.WARN, "blocked screenshot: \"$heard\" doesn't ask for one")
@@ -1154,6 +1225,26 @@ class Supervisor(
         }
         return bytes.toByteArray().decodeToString().trim().takeIf { it.isNotEmpty() }
     }
+
+    /** Numbers with an operator between them, or a math function with a number: a calculation. */
+    private val MATH_ASK = Regex("""\d\s*([-+*/×÷^x]|\b(plus|minus|times|multiplied by|divided by|over|to the power|mod|modulo)\b)\s*\(?-?\d|\b(square root|cube root|sqrt|factorial|squared|cubed|percent of|sine|cosine|tangent)\b[^.?!]*\d|\d[^.?!]*\b(factorial|squared|cubed)\b|\d\s*(%|percent) of""", RegexOption.IGNORE_CASE)
+
+    /** The calculation in [heard] ("Jav, what's 17 times 23 for me?" → "17 times 23" = 391), or null. */
+    internal fun mathSpan(heard: String): Pair<String, String>? {
+        val words = heard.trim().split(Regex("\\s+"))
+        for (from in words.indices) for (to in words.size downTo from + 1) {
+            val span = words.subList(from, to).joinToString(" ")
+            if (!MATH_ASK.containsMatchIn(span)) continue
+            runCatching { MathEval.calc(span) }.getOrNull()?.let { return span.trim().trimEnd('?', '.', '!') to it }
+        }
+        return null
+    }
+
+    private val CALC_WORDS = Regex("""\b(calculate|compute|convert|how many|times|plus|minus|divided|squared|square root|percent)\b""", RegexOption.IGNORE_CASE)
+    private val TERMINAL_WORDS = Regex("""\b(command|commands|terminal|shell|console|bash|zsh|fish|powershell|cmd|script|run (the |a )?(program |tool )?\S+ (with|in|on)|execute)\b""", RegexOption.IGNORE_CASE)
+    private val END_WORDS = Regex("""\b(kill|terminate|force|end|stop|stuck|frozen|freezing|hung|not responding|quit|close|shut)\b""", RegexOption.IGNORE_CASE)
+    private val WEATHER_ASK = Regex("""\b(weather|forecast|temperature (outside|today|tomorrow)|how (hot|cold|warm) (is it|will it be)|(will|is) it (rain|snow)|raining|snowing)\b""", RegexOption.IGNORE_CASE)
+    private val PLACE = Regex("""\b(?:in|for|at)\s+([A-Z][\p{L}.'-]*(?:[ -][A-Z][\p{L}.'-]*)*)""")
 
     private val SEARCH_ASK = Regex("""\b(look (it |that |this )?up|search (the web|online|the internet|for)|google|check online|on the (web|internet))\b""", RegexOption.IGNORE_CASE)
     /** "Jav, look up how tall the Eiffel Tower is." → "how tall the Eiffel Tower is" */

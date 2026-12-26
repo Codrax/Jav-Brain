@@ -10,7 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-private class FakeLlm(val reply: (Prompt) -> String) : Llm {
+internal class FakeLlm(val reply: (Prompt) -> String) : Llm {
     override val name = "fake"
     override val ready = true
     val prompts = mutableListOf<Prompt>()
@@ -593,7 +593,8 @@ class NoModelAndOffloadTest {
             object : OutputSink { override suspend fun emit(d: OutputDirective) { if (d.type == "say") said += d.text } }, { System.currentTimeMillis() }, { "now" })
         b.start()
         b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what time is it?"))
-        b.onEvent(BrainEvent("transcript", "s1", text = "and the date?"))
+        withTimeout(5_000) { while (b.turns.value.isEmpty()) delay(10) }
+        b.onEvent(BrainEvent("transcript", "s1", text = "and the date?"))   // after: words sent together become one request
         withTimeout(5_000) { while (b.turns.value.size < 2) delay(10) }
         delay(100)
         assertEquals(1, said.size)
