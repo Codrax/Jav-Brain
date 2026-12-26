@@ -270,13 +270,25 @@ class StepLoopTest {
 
     @Test fun stepCapStops() = runBlocking {
         val gw = FakeGateway(); val out = FakeOutput()
-        val llm = FakeLlm { """{"addressed":true,"reasoning":"Again.","intent":"loop","possible":true,"then":"continue","say":"","actions":[{"device":"PC","action":"info.get","args":{}}]}""" }
+        var n = 0
+        val llm = FakeLlm { n++; """{"addressed":true,"reasoning":"Again.","intent":"loop","possible":true,"then":"continue","say":"","actions":[{"device":"PC","action":"info.get","args":{"n":"$n"}}]}""" }
         val b = Supervisor(BrainConfig(maxSteps = 3), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
         b.start()
         b.onEvent(BrainEvent("transcript", "s", text = "Jav, loop forever"))
         withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
         assertEquals(3, gw.calls.size)
         assertTrue(out.said.last().startsWith("Sorry"))
+    }
+
+    /** Owner: "open settings" ran screenshot.save six times. The same action twice in one request runs once. */
+    @Test fun sameActionRunsOncePerRequest() = runBlocking {
+        val gw = FakeGateway(); val out = FakeOutput()
+        val llm = FakeLlm { """{"addressed":true,"reasoning":"Again.","intent":"loop","possible":true,"then":"continue","say":"","actions":[{"device":"PC","action":"info.get","args":{}}]}""" }
+        val b = Supervisor(BrainConfig(maxSteps = 6), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, loop forever"))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(1, gw.calls.size)
     }
 }
 

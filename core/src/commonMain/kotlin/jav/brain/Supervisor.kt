@@ -417,7 +417,15 @@ class Supervisor(
                 break
             }
             addHistory(res, Msg("assistant", compact(nd)))
-            d = guard(nd.copy(addressed = true), afterResults = true)
+            d = guard(nd.copy(addressed = true), afterResults = true, heard = text, heardOn = u.deviceId)
+            // The same action with the same arguments twice in one request: already done (owner: "open settings" took
+            // ten screenshots, the 4B repeated screenshot.save every step).
+            val done = steps.flatMap { it.actions }.map { "${it.device}|${it.action}|${it.args}" }.toSet()
+            val fresh = d.actions.filter { "${it.device}|${it.action}|${it.args}" !in done }
+            if (fresh.size < d.actions.size) {
+                log(LogLevel.WARN, "dropped ${d.actions.size - fresh.size} repeated action(s) in one request")
+                d = d.copy(actions = fresh, then = if (fresh.isEmpty() && d.then == "continue") "listen" else d.then)
+            }
         }
         // A failure must never end silently.
         if (anyFailed && steps.last().say.isBlank()) say(u.sessionId, "Sorry, that didn't work: ${outcomes.last { !it.ok }.error ?: "the device refused"}.")
@@ -762,6 +770,13 @@ class Supervisor(
                     then = "continue", say = "Looking it up.", possible = true)
             }
         }
+        // A screenshot needs the word (owner: "open Javy settings" ran screenshot.save six times, copied from earlier turns).
+        if (heard != null && d.actions.any { it.action.startsWith("screenshot.") } && !SCREENSHOT_WORDS.containsMatchIn(heard)) {
+            log(LogLevel.WARN, "blocked screenshot: \"$heard\" doesn't ask for one")
+            val kept = d.actions.filter { !it.action.startsWith("screenshot.") }
+            d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
+                say = if (kept.isEmpty()) "Sorry, I'm not sure what to do there." else d.say)
+        }
         // Opening the settings needs the word: "take a screenshot" opened them twice (2B and 4B grabbed the nearest action).
         if (heard != null && d.actions.any { it.action == "app.settings" } && !SETTINGS_WORDS.containsMatchIn(heard)) {
             log(LogLevel.WARN, "blocked app.settings: \"$heard\" doesn't ask for the settings")
@@ -820,6 +835,7 @@ class Supervisor(
         .replace(Regex("""\s+"""), " ").trim().trim('.', '?', '!', ',', ' ')
     private val MUTE_SELF = Regex("""\b(mute|unmute|quiet|shut up|silence|hush|stop listening|don'?t listen|stop hearing|go to sleep|leave me alone|be still)\b""", RegexOption.IGNORE_CASE)
     private val MEDIA_WORD = Regex("""\b(pause|stop|resume|unpause|play)\b""", RegexOption.IGNORE_CASE)
+    private val SCREENSHOT_WORDS = Regex("""\b(screen\s*shot|screen\s*cap(ture)?|capture|snap(shot)?|print\s*screen|grab (the|my) screen)s?\b""", RegexOption.IGNORE_CASE)
     private val SETTINGS_WORDS = Regex("""\b(settings?|preferences|options|config(uration)?|setup)\b""", RegexOption.IGNORE_CASE)
     /** "close yourself", "quit Javy", "Jav, shut down", "Jav, quit." */
     private val QUIT_SELF = Regex(
