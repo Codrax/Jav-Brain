@@ -29,3 +29,6 @@ tmp/
 temp/
 .cache/
 cache/
+
+# Headless Chromium (scripts/fetch-chromium.sh)
+chromium/

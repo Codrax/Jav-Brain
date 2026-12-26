@@ -99,6 +99,8 @@ object BrainHolder {
             }
             if (!llm.ready && config.model.loadsLocally) startup += "model not ready: ${llm.name}. Push it: ./gradlew :app-android:pushModel"
             // The same wiring as every host (BrainRuntime): proxy, this Jav's device link (identity in app storage), API.
+            // Hard pages through an off-screen WebView (owner: a headless browser).
+            jav.brain.WebSearch.renderer = { url -> WebViewPage.html(app, url) }
             val rt = BrainRuntime.start(config, llm, app.filesDir, File(app.filesDir, "link"), startup, askTrust = askTrust, localDevice = localDevice, lastInput = lastInput)
             val b = rt.brain
             runtime = rt

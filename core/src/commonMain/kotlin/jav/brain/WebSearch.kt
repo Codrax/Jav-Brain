@@ -28,6 +28,7 @@ class WebSearch(private val config: () -> BrainConfig) {
 
     data class Hit(val title: String, val snippet: String, val url: String)
 
+
     /** A picture found for a search: [thumb] for the row of circles, [full] to open, [page] where it's from. */
     @kotlinx.serialization.Serializable
     data class ImageHit(val title: String, val thumb: String, val full: String, val page: String = "")
@@ -150,21 +151,25 @@ class WebSearch(private val config: () -> BrainConfig) {
         val host = u.substringAfter("://").substringBefore('/').substringBefore(':').lowercase()
         runCatching { wikipediaPage(u, host) }.getOrNull()?.let { return it.take(max) }
         runCatching { stackExchangePage(u, host) }.getOrNull()?.let { return it.take(max) }
-        val r = http.get(u) {
-            header("User-Agent", agent)
-            header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            header("Accept-Language", "en-US,en;q=0.5")
-            header("Sec-Fetch-Dest", "document"); header("Sec-Fetch-Mode", "navigate"); header("Sec-Fetch-Site", "none"); header("Sec-Fetch-User", "?1")
-            header("Upgrade-Insecure-Requests", "1")
+        // Java's own HTTP client (owner: "it failed to read the CachyOS website": Ktor's CIO engine has no TLS 1.3).
+        val (status, body) = runCatching { fetchPage(u) }.getOrElse { e -> 0 to "" .also { log("read $u: ${e.message}") } }
+        fun withFiles(html: String, text0: String): String {
+            // Links to files on the page (owner: "download the latest CachyOS ISO": the model needs the file's address).
+            val files = fileLinks(html, u)
+            return if (files.isEmpty()) text0 else text0.take(max - 900).trimEnd() + "\nDownload links on this page: " + files.joinToString(" ; ")
         }
-        val status = r.status.value
-        val body = runCatching { r.bodyAsText() }.getOrDefault("")
-        val text0 = if (status in 200..299) Html.article(body) else ""
-        // Links to files on the page (owner: "download the latest CachyOS ISO": the model needs the file's address).
-        val files = if (status in 200..299) fileLinks(body, u) else emptyList()
-        val text = if (files.isEmpty()) text0 else text0.take(max - 900).trimEnd() + "\nDownload links on this page: " + files.joinToString(" ; ")
-        val wall = status in setOf(202, 401, 403, 429, 503) || Regex("(?i)captcha|just a moment\\.\\.\\.|enable javascript|are you a robot|access denied").containsMatchIn(body.take(20_000)) && text.length < 600
+        val text = if (status in 200..299) withFiles(body, Html.article(body)) else ""
+        val wall = status == 0 || status in setOf(202, 401, 403, 429, 503) || Regex("(?i)captcha|just a moment\\.\\.\\.|enable javascript|are you a robot|access denied").containsMatchIn(body.take(20_000)) && text.length < 600
         if (!wall && text.length >= 200) return text.take(max)
+        // A real browser, headless (owner: "spin up a headless browser so it fetches most sites correctly"): pages built
+        // by JavaScript, robot checks that pass a browser, sites that refuse plain clients.
+        renderer?.let { render ->
+            val html = runCatching { render(u) }.onFailure { log("headless $u: ${it.message}") }.getOrNull()
+            if (!html.isNullOrBlank()) {
+                val t = withFiles(html, Html.article(html))
+                if (t.length >= 200) return t.take(max)
+            }
+        }
         val summary = Html.description(body)
         if (summary.length >= 40) return "(only the page's summary could be read) $summary"
         val why = when {
@@ -175,12 +180,47 @@ class WebSearch(private val config: () -> BrainConfig) {
         throw IllegalStateException("$why: read another result's link, or answer from the search snippets")
     }
 
+    /** GET a page like a browser does (gzip, the page's charset); (status, body). */
+    private suspend fun fetchPage(u: String): Pair<Int, String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        var url = java.net.URL(u)
+        repeat(8) {
+            val c = url.openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 8_000; c.readTimeout = 12_000; c.instanceFollowRedirects = false
+            c.setRequestProperty("User-Agent", agent)
+            c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            c.setRequestProperty("Accept-Language", "en-US,en;q=0.5")
+            c.setRequestProperty("Accept-Encoding", "gzip")
+            c.setRequestProperty("Upgrade-Insecure-Requests", "1")
+            try {
+                val code = c.responseCode
+                if (code in 300..399) { val loc = c.getHeaderField("Location"); if (loc != null) { url = java.net.URL(url, loc); return@repeat } }
+                val raw = (if (code < 400) c.inputStream else c.errorStream) ?: return@withContext code to ""
+                val inp = if (c.contentEncoding.equals("gzip", true)) java.util.zip.GZIPInputStream(raw) else raw
+                val bytes = inp.use { it.readNBytes(3 shl 20) }
+                val cs = Regex("(?i)charset=([\\w-]+)").find(c.contentType.orEmpty())?.groupValues?.get(1)
+                return@withContext code to String(bytes, runCatching { charset(cs ?: "UTF-8") }.getOrDefault(Charsets.UTF_8))
+            } finally { c.disconnect() }
+        }
+        throw IllegalStateException("too many redirects")
+    }
+
+    private fun log(s: String) { runCatching { println("[web] $s") } }
+
     private val FILE_LINK = Regex("""href\s*=\s*["']([^"'#\s]+\.(?:iso|img|zip|7z|rar|tar|gz|xz|zst|bz2|tgz|exe|msi|dmg|pkg|apk|deb|rpm|appimage|flatpak|jar|pdf|mp3|mp4|mkv|torrent))(?:\?[^"'\s]*)?["']""", RegexOption.IGNORE_CASE)
 
+    private val EXTS = "iso|img|zip|7z|rar|tar|gz|xz|zst|bz2|tgz|exe|msi|dmg|pkg|apk|deb|rpm|appimage|flatpak|jar|pdf|mp3|mp4|mkv|torrent"
+    /** File addresses anywhere in the page's code too (CachyOS keeps its ISO links in JSON for a script). */
+    private val FILE_URL = Regex("""https?://[^\s"'<>\\]+?\.(?:$EXTS)(?=["'<>\s\\?&]|$)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+
     /** Absolute addresses of the files a page links to (up to 8, checksums and signatures left out). */
-    internal fun fileLinks(html: String, base: String): List<String> = FILE_LINK.findAll(html).mapNotNull { m ->
-        runCatching { java.net.URI(base).resolve(m.groupValues[1].replace("&amp;", "&")).toString() }.getOrNull()
-    }.filter { it.startsWith("http") }.distinct().take(8).toList()
+    internal fun fileLinks(html: String, base: String): List<String> {
+        val hrefs = FILE_LINK.findAll(html).mapNotNull { m ->
+            runCatching { java.net.URI(base).resolve(m.groupValues[1].replace("&amp;", "&")).toString() }.getOrNull()
+        }
+        val plain = html.replace("&quot;", "\"").replace("&#34;", "\"").replace("&amp;", "&").replace("\\/", "/")
+        val inCode = FILE_URL.findAll(plain).map { it.value }
+        return (hrefs + inCode).filter { it.startsWith("http") }.distinct().take(8).toList()
+    }
 
     /** en.wikipedia.org/wiki/Title → the article as plain text (the API, not the page). */
     private suspend fun wikipediaPage(u: String, host: String): String? {
@@ -215,6 +255,8 @@ class WebSearch(private val config: () -> BrainConfig) {
     }
 
     companion object {
+        /** A headless browser of the host (PC: Firefox / Waterfox / Chromium; phone: a WebView): url → the page's HTML. */
+        @Volatile var renderer: (suspend (String) -> String?)? = null
         private val NAMED = Regex("""\s*\b(?:(?:on|in|using|with|from|via|through)\s+)?(wikipedia|wiki|duck\s*duck\s*go|ddg|searx(?:ng)?|searchx)\b\s*""", RegexOption.IGNORE_CASE)
 
         /**

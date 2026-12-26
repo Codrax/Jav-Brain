@@ -312,3 +312,9 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   web.read lists a page's "Download links" (files only) so the model can find the file's address.
 - **Lists** (owner: tasks / contacts / files were one long comma line): prompt rule, one item per line starting with "• ";
   spoken without the bullets (`spokenList`).
+- **Reading pages, part 2** (owner: "it failed to read the CachyOS website"): pages are fetched with Java's own client
+  (`fetchPage`, gzip, the page's charset): Ktor's CIO engine has no TLS 1.3 (cachyos.org failed the handshake). File links
+  are found in the page's code too (CachyOS keeps its ISO links in JSON for a script). A page the plain fetch can't read
+  goes through a headless browser (`WebSearch.renderer`): PC = the bundled chrome-headless-shell (`HeadlessBrowser`,
+  `scripts/fetch-chromium.sh` into chromium/, not committed; `--dump-dom`, a plain Chrome user agent), phone = an
+  off-screen WebView (`WebViewPage`, the rendered outerHTML). No renderer when the shell isn't there.
