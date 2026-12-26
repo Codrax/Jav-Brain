@@ -35,7 +35,7 @@ class BrainLink(
         var (config, isNew) = DcmConfigFile.load(confFile, name)
         val uri = runCatching { URI(capUrl.trim()) }.getOrNull()
         // Dial the proxy's HTTPS port (wss://…/device); never listen.
-        config = config.copy(name = name, proxyHost = uri?.host.orEmpty(), proxyPort = uri?.port?.takeIf { it > 0 } ?: 7720, listenPort = 0)
+        config = config.copy(name = name, proxyHost = uri?.host.orEmpty(), proxyPort = proxyPortOf(uri), listenPort = 0)
         DcmConfigFile.save(confFile, config, caps)
         created = isNew
         val identity = TlsIdentity.loadOrCreate(File(dir, "brain-tls.p12"), "jav-brain ${config.uuid}")
@@ -88,4 +88,14 @@ class AiCapability(private val brain: () -> Supervisor?) :
                 "processor" to s.config.model.processor, "state" to s.state.value)
         },
     )
+}
+
+/**
+ * The port for a proxy address: the one written, else the scheme's own (https 443, http 80), as the HTTPS client uses
+ * (owner: behind nginx, https://javy.example.com dialed :7720). A bare host without a scheme: 7720.
+ */
+fun proxyPortOf(uri: java.net.URI?): Int = uri?.port?.takeIf { it > 0 } ?: when (uri?.scheme?.lowercase()) {
+    "https", "wss" -> 443
+    "http", "ws" -> 80
+    else -> 7720
 }
