@@ -209,3 +209,15 @@ class ClipboardShareFromTest {
         assertEquals(listOf("u2 clipboard.get", "u1 clipboard.set"), calls)
     }
 }
+
+class QuietMinutesTest {
+    @Test fun timesSaid() {
+        assertEquals(10.0, quietMinutes("Jav, be quiet for 10 minutes"))
+        assertEquals(60.0, quietMinutes("mute yourself for an hour"))
+        assertEquals(30.0, quietMinutes("stop listening for half an hour"))
+        assertEquals(1440.0, quietMinutes("don't listen for a day"))
+        assertEquals(120.0, quietMinutes("shut up for 2 hours"))
+        assertEquals(null, quietMinutes("Jav, mute yourself"))
+    }
+}
+

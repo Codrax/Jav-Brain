@@ -1182,6 +1182,14 @@ class Supervisor(
      */
     private fun guard(d0: Decision, afterResults: Boolean = false, heard: String? = null, heardOn: String = ""): Decision {
         var d = d0
+        // "Be quiet for 10 minutes" is app.quiet, not app.mute (owner: the countdown never showed; a small model muted
+        // instead): a time said with a mute becomes the quiet timer.
+        if (heard != null && d.actions.any { it.action == "app.mute" }) quietMinutes(heard)?.let { min ->
+            log(LogLevel.INFO, "app.mute with a time (\"$heard\") → app.quiet $min min")
+            d = d.copy(actions = d.actions.map {
+                if (it.action == "app.mute") it.copy(action = "app.quiet", args = buildJsonObject { put("minutes", kotlinx.serialization.json.JsonPrimitive(min)) }) else it
+            })
+        }
         // Muting / quieting Jav needs words about Jav or listening (owner: "pause" means the music; "Javy, pause" made
         // the 4B mute Jav). "pause" / "stop" / "resume" alone become media.key on the device they're talking on.
         if (heard != null && d.actions.any { it.action == "app.mute" || it.action == "app.quiet" } && !MUTE_SELF.containsMatchIn(heard)) {
@@ -1570,3 +1578,18 @@ class Supervisor(
 
 /** The device name a brain uses for its own actions (conversation.reset). */
 private const val SELF = "self"
+
+/** "for 10 minutes", "an hour", "half an hour", "2 hours", "a day" → minutes; null = no time said. */
+internal fun quietMinutes(text: String): Double? {
+    val m = QUIET_TIME.find(text) ?: return null
+    val n = m.groupValues[1].lowercase().replace(',', '.').let { w ->
+        w.toDoubleOrNull() ?: when (w.trim()) {
+            "a", "an", "one" -> 1.0; "two" -> 2.0; "three" -> 3.0; "four" -> 4.0; "five" -> 5.0; "ten" -> 10.0
+            "fifteen" -> 15.0; "twenty" -> 20.0; "thirty" -> 30.0; "forty-five", "forty five" -> 45.0
+            "half a", "half an" -> 0.5; else -> return null
+        }
+    }
+    val unit = m.groupValues[2].lowercase()
+    return n * when { unit.startsWith("s") -> 1.0 / 60; unit.startsWith("h") -> 60.0; unit.startsWith("d") -> 1440.0; else -> 1.0 }
+}
+private val QUIET_TIME = Regex("""\b(\d+(?:[.,]\d+)?|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|forty[- ]five|half an?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)\b""", RegexOption.IGNORE_CASE)
