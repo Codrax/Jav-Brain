@@ -147,6 +147,18 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   without Jav's name → "I'm Jav." (and not spoken early). Bench with test facts: 4B right on all 7; 2B still wrote
   "My name is Codrut" for "what's your name?" (the code fixes it).
 
+- **Models page** (owner): `ModelCatalog.forDevice("android-npu" | "android" | "desktop")`, first = recommended (phone NPU:
+  2B Q4_0; PC: 4B Q4_K_M; 9B Q4_K_M among the PC's alternatives). `ModelStore` (jvmShared): resumable downloads from
+  Hugging Face (`.part` + Range), delete, custom GGUF URLs (`custom-models.json`; deleting one forgets it). Javy shows it
+  (Settings → Brain → Models); the standalone brain app doesn't have it yet. 4B on the S23's NPU doesn't fit: v73 gets one
+  NPU session in llama.cpp, the whole 4B crashes it; 24 of 32 layers on the NPU = 127 / 11 tok/s (~8 s a turn) vs the
+  2B's 3246 / 33.
+- **Nearest-action grabbing** (owner: "take a screenshot" opened Jav's settings, twice; it "moved" a file by making an
+  empty folder and named a screenshot that doesn't exist). `screenshot.save` and `filesystem.move` are visible now;
+  `devices.capabilities` on "this Jav" lists everything each device can do (owner-only actions named as such); prompt
+  rules: no unrelated substitute action, name only files/paths an action returned. Guard: app.settings needs a
+  settings word (SETTINGS_WORDS).
+
 ## Next
 - Output module (port 7750?): Jav's own voice, done the owner's way. It should POST `/output/spoke` for echo suppression.
 - Knowledge & personality sync server (links to the proxy as a peer with a `knowledge` capability, `knowledge.get {hash}`).

@@ -87,7 +87,7 @@ class Supervisor(
     private val memory = ConversationMemory { config.historyTurns }
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
-        listOf("conversation") + if (appActions.isEmpty()) emptyList() else listOf("app"), listOf("conversation.reset") + appActions.keys)
+        listOf("conversation") + if (appActions.isEmpty()) emptyList() else listOf("app"), listOf("conversation.reset", "devices.capabilities") + appActions.keys)
     /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings); they get the action's args. */
     @Volatile var appActions: Map<String, suspend (JsonObject) -> Unit> = emptyMap()
     @Volatile private var resetAfterTurn = false
@@ -494,6 +494,13 @@ class Supervisor(
         }
     }
 
+    /** Everything each online device can do, the actions the model may not call included (owner: "a very exposed get capabilities"). */
+    private fun capabilityList(): String = allDevices().filter { it.connected || it.uuid == SELF }.joinToString("\n") { d ->
+        val (yours, ownerOnly) = d.actions.partition { it !in ActionHints.hidden }
+        "${d.name}: " + yours.joinToString("; ") { a -> ActionHints.args[a]?.takeIf { it.isNotBlank() }?.let { "$a ($it)" } ?: a } +
+            if (ownerOnly.isEmpty()) "" else ". Only the owner can use (not you): " + ownerOnly.joinToString(", ")
+    }
+
     private suspend fun act(a0: PlannedAction): ActionOutcome {
         val a = when (a0.action) {
             "knowledge.remember" -> (a0.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
@@ -508,6 +515,9 @@ class Supervisor(
                 return try { run(a.args); ActionOutcome(self.name, a.action, true, buildJsonObject { put("done", kotlinx.serialization.json.JsonPrimitive(true)) }) }
                 catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
             }
+            if (a.action == "devices.capabilities") return ActionOutcome(self.name, a.action, true, buildJsonObject {
+                put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
+            })
             if (a.action != "conversation.reset") return ActionOutcome(self.name, a.action, false, error = "unknown action")
             resetAfterTurn = true   // cleared once this turn is over, the reset exchange included
             return ActionOutcome(self.name, a.action, true, buildJsonObject { put("reset", kotlinx.serialization.json.JsonPrimitive(true)) })
@@ -683,6 +693,13 @@ class Supervisor(
             val me = config.name.ifBlank { "Jav" }
             if (!d.say.contains(me, true)) { log(LogLevel.WARN, "asked its own name, said \"${d.say}\": fixed"); d = d.copy(say = "I'm $me.") }
         }
+        // Opening the settings needs the word: "take a screenshot" opened them twice (2B and 4B grabbed the nearest action).
+        if (heard != null && d.actions.any { it.action == "app.settings" } && !SETTINGS_WORDS.containsMatchIn(heard)) {
+            log(LogLevel.WARN, "blocked app.settings: \"$heard\" doesn't ask for the settings")
+            val kept = d.actions.filter { it.action != "app.settings" }
+            d = d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
+                say = if (kept.isEmpty()) "I can't do that: none of your devices here offers it." else d.say)
+        }
         // Quitting this app needs words about Jav itself: "Jav, close kcalc" made the 4B quit Javy.
         if (heard != null && d.actions.any { it.action == "app.quit" } && !QUIT_SELF.containsMatchIn(heard.trim())) {
             log(LogLevel.WARN, "blocked app.quit: \"$heard\" isn't about Jav itself")
@@ -725,6 +742,7 @@ class Supervisor(
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
     private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
+    private val SETTINGS_WORDS = Regex("""\b(settings?|preferences|options|config(uration)?|setup)\b""", RegexOption.IGNORE_CASE)
     /** "close yourself", "quit Javy", "Jav, shut down", "Jav, quit." */
     private val QUIT_SELF = Regex(
         """\b(yourself|itself|javy)\b|\b(close|quit|exit|shut\s*down|turn\s*off|stop)\s+(jav|jarvis|the assistant)\b|^\W*(jav|jarvis)?\W*(please\s+)?(close|quit|exit|shut\s*down|turn\s*off)\W*(now|please)?\W*$""",

@@ -39,6 +39,7 @@ object ActionHints {
         "window.close" to listOf("match"),
         "android-call.dial" to listOf("to"),
         "android-message.send" to listOf("to", "text"),
+        "filesystem.move" to listOf("from", "to"),
     )
 
     val enums: Map<String, Pair<String, List<String>>> = mapOf(
@@ -61,7 +62,9 @@ object ActionHints {
         "process.list" to "", "process.kill" to "pid",
         "filesystem.list" to "path", "filesystem.read" to "path", "filesystem.write" to "path, text",
         "filesystem.stat" to "path", "filesystem.mkdir" to "path", "filesystem.delete" to "path",
-        "screenshot.take" to "",
+        "screenshot.take" to "", "screenshot.save" to "take a screenshot and save it -> the file's path",
+        "filesystem.move" to "from, to: full paths (~ = home); to may be a folder. Use paths from filesystem.list, never invented ones",
+        "devices.capabilities" to "everything each device can do; check it before saying you can't do something",
         "input.text" to "text", "input.key" to "key e.g. ctrl+s", "input.tap" to "x, y",
         "window.list" to "", "window.focus" to "match", "window.desktop" to "match, desktop",
         "window.minimize" to "match", "window.maximize" to "match", "window.geometry" to "match, x?, y?, width?, height?",
@@ -95,7 +98,7 @@ object ActionHints {
     val reads = setOf(
         "info.get", "media.info", "android-contacts.search", "android-message.list", "clipboard.get",
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "launch.list", "knowledge.list",
-        "services.list", "services.status",
+        "services.list", "services.status", "devices.capabilities", "screenshot.save",
     )
 
     val hidden = setOf(
