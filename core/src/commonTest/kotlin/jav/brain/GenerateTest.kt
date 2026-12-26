@@ -165,3 +165,24 @@ class DestructiveGuardTest {
         assertTrue(run("Jav, what's running", "process.kill", """{"pid": 4242}""").isEmpty())
     }
 }
+
+class ReadFileTest {
+    /** Owner: "Show me the full text." read the file with then=listen, and the turn ended before the model saw the text. */
+    @Test fun aReadWithListenGetsAnotherStep() = runBlocking {
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("u1", "PC", "linux", true, listOf("filesystem"), listOf("filesystem.read")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long) =
+                ActionOutcome("PC", action, true, buildJsonObject { put("path", JsonPrimitive("~/penguins.txt")); put("text", JsonPrimitive("Penguins can't fly.")) })
+        }
+        var sawText = false
+        val llm = FakeLlm { p -> val last = p.messages.last().content
+            if (last.startsWith("Results:")) { sawText = "Penguins can't fly." in last; """{"addressed": true, "say": "It says: Penguins can't fly.", "actions": [], "then": "listen"}""" }
+            else """{"addressed": true, "say": "Here is the full text.", "then": "listen", "actions": [{"device": "PC", "action": "filesystem.read", "args": {"path": "~/penguins.txt"}}]}""" }
+        val b = Supervisor(BrainConfig(speculative = false), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
+        b.start(); b.input("Jav, show me the full text of penguins.txt")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertTrue(sawText)
+        assertEquals("It says: Penguins can't fly.", b.turns.value.first().decision?.say)
+    }
+}
