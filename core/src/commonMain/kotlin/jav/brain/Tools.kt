@@ -114,7 +114,7 @@ object ActionHints {
         "window.minimize" to "match", "window.maximize" to "match", "window.geometry" to "match, x?, y?, width?, height?",
         "desktops.list" to "-> the virtual desktops and which one is shown",
         "desktops.switch" to "to: a desktop number (1 = first), its name, next or previous. For: switch / go to desktop N, next desktop",
-        "lock.screen" to "", "poweroff.now" to "", "reboot.now" to "",
+        "lock.screen" to "", "sleep.now" to "For: put the computer to sleep / suspend it (not power off)", "poweroff.now" to "", "reboot.now" to "",
         "services.list" to "", "services.status" to "name", "services.control" to "name, op: start|stop|restart",
         "packages.install" to "package", "packages.remove" to "package", "packages.upgrade" to "",
         "android-contacts.search" to "query: a name, empty = all -> names and numbers",
