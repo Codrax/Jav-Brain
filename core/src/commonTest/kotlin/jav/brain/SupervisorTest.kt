@@ -422,8 +422,11 @@ class BrainNetworkTest {
         val b = brain(net, Ends(), llm, out)
         b.onPeerMessage("Jav on codrut-desktop", "Remind the owner to call Ana at five.")
         withTimeout(5_000) { while (out.said.isEmpty()) delay(10) }
-        assertTrue(llm.prompts.first().messages.last().content.contains("Message from Jav on codrut-desktop: Remind the owner to call Ana at five."))
+        // Only the request reaches the model (owner); the sender is a label for the apps.
+        val sent = llm.prompts.first().messages.last().content
+        assertTrue(sent.contains("Remind the owner to call Ana at five.") && !sent.contains("Message from"), sent)
         assertEquals("peer", b.turns.value.first().source)
+        assertEquals("Jav on codrut-desktop", b.turns.value.first().from)
     }
 }
 

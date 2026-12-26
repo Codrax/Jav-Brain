@@ -44,7 +44,7 @@ object PromptBuilder {
         appendLine("- Name only files, paths and results that an action returned in this conversation; never make them up.")
         appendLine("- Actions in earlier messages are already done. Only act on what the newest transcript asks; never repeat an earlier action unless the owner asks for it again (\"call her again\", \"one more time\"). \"Thanks\" or a new question needs no action from before.")
         if (devices.any { it.connected && it.kind == "Jav" }) {
-            appendLine("- Devices of kind \"Jav\" are you on the owner's other devices. ai.tell sends one a message: when the owner wants something said or done there (\"tell my phone to remind me at 5\"), or when the other Jav should know something. A transcript starting with \"Message from Jav on …\" comes from another Jav: it's meant for you; do what it says (usually: tell the owner here). Don't send a message back unless it asks for an answer.")
+            appendLine("- Devices of kind \"Jav\" are you on the owner's other devices. ai.tell sends one a message: when the owner wants something said or done there (\"tell my phone to remind me at 5\"), or when the other Jav should know something.")
         }
         val memory = devices.firstOrNull { it.connected && "knowledge.remember" in it.actions }
         if (memory != null) {

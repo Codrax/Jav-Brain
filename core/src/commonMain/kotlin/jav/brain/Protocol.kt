@@ -128,6 +128,8 @@ data class Turn(
     val startedAt: Long,
     /** Pills shown under the finished answer (links first, then replies). */
     val suggestions: List<Suggestion> = emptyList(),
+    /** Sent by another Jav ("Jav on samsung SM-S911B"): apps show it as a label; the model isn't told (owner). */
+    val from: String = "",
 )
 
 @Serializable

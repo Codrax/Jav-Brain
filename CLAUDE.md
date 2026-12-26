@@ -295,3 +295,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   becomes workflows.run on the closest name (`closestName`: same letters, one inside the other, else edit distance ≤ max(2,
   len/3), a tie asks) whatever the model planned; no server / no such name → said plainly, nothing done. Typing
   (input.text / input.key) into a terminal Jav opened in the last 2 min needs typing words (TYPE_WORDS).
+- **Messages between Javs** (owner): a received ai.tell reaches the model as the plain request, as if said on this device
+  (with "Message from Jav on …" the model acted on the sender's device); the sender is only `Turn.from`, a label in Javy.
+  "Tell / ask / send a message to Jav on the computer / PC / phone (to) …" (TELL, TELL_DEVICE) goes straight to that Jav's
+  ai.tell (ai.ask for "ask") without the model (the phone's 2B never managed it); no words → "What should I tell it?" and
+  the next words within 60 s are the message (`pendingTell`).

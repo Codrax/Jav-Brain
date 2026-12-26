@@ -380,6 +380,32 @@ class WorkflowsTest {
         assertTrue(gw.calls.none { it.startsWith("input.text") }, gw.calls.toString())
     }
 
+    // Owner: "send a message to Jay on the computer" / "tell Jay on the PC …" never worked on the phone's 2B.
+    @Test fun tellGoesToTheOtherJav() = runBlocking {
+        val gw = object : DeviceGateway {
+            val calls = mutableListOf<String>()
+            override suspend fun devices() = listOf(
+                DeviceInfo("p1", "samsung SM-S911B", "android", true, listOf("media"), listOf("media.key")),
+                DeviceInfo("d1", "codrut-desktop", "linux", true, listOf("media"), listOf("media.key")),
+                DeviceInfo("j1", "Jav on codrut-desktop", "brain", true, listOf("ai"), listOf("ai.tell", "ai.ask")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+                calls += "$action $args"; return ActionOutcome("Jav on codrut-desktop", action, true, buildJsonObject { put("done", JsonPrimitive(true)) })
+            }
+        }
+        val llm = FakeLlm { """{"addressed": true, "say": "Okay.", "then": "listen", "actions": [{"device": "samsung SM-S911B", "action": "media.key", "args": {"key": "pause"}}]}""" }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jay, tell Jay on the computer to pause the music")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(1, gw.calls.size, gw.calls.toString())
+        assertTrue(gw.calls[0].startsWith("""ai.tell {"text":"pause the music""""), gw.calls.toString())
+        b.input("Jay, send a message to Jay on the computer")
+        withTimeout(5_000) { while (b.turns.value.size < 2 || b.turns.value.first().status != "done") delay(10) }
+        assertEquals("What should I tell it?", b.turns.value.first().steps.first().say)
+        b.input("dinner is ready")
+        withTimeout(5_000) { while (b.turns.value.size < 3 || b.turns.value.first().status != "done") delay(10) }
+        assertTrue(gw.calls.last().startsWith("""ai.tell {"text":"dinner is ready""""), gw.calls.toString())
+    }
+
     @Test fun closestWorkflowName() {
         val names = listOf("Wake PC", "Morning routine", "Night")
         assertEquals("Wake PC", closestName("WakeBC", names))

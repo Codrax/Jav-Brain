@@ -136,7 +136,7 @@ class Supervisor(
 
     private class Utterance(val sessionId: String?, val text: String, val source: String, val audioStart: Long?, val audioEnd: Long?,
                             /** The device it was said on (VA's deviceId), or "" for this brain's own device. */
-                            val deviceId: String = "") {
+                            val deviceId: String = "", val from: String = "") {
         /** Final text from the transcript (speculative utterances only). */
         val final = CompletableDeferred<String?>()
         /** ai.ask: what this Jav ended up saying. */
@@ -170,7 +170,9 @@ class Supervisor(
     /** A message from another Jav (its ai.tell, through the proxy): becomes input, always for this Jav. */
     fun onPeerMessage(fromName: String, text: String) {
         log(LogLevel.INFO, "message from $fromName: \"$text\"")
-        inbox.trySend(Utterance(sessionId, "Message from $fromName: $text", "peer", null, null, config.deviceId).also { it.final.complete(null) })
+        // Just the request, as if said here (owner: with "Message from Jav on …" the receiving Jav ran the actions on the
+        // sender's device); who sent it is only a label in the apps (Turn.from).
+        inbox.trySend(Utterance(sessionId, text, "peer", null, null, config.deviceId, from = fromName).also { it.final.complete(null) })
     }
 
     /** A question from a client (ai.ask): thought through like a typed request; returns what this Jav answered. */
@@ -575,7 +577,7 @@ class Supervisor(
         var text = u.text
         val turnId = nextTurnId++
         u.turnId = turnId
-        record(Turn(turnId, u.sessionId, text, u.source, "thinking", startedAt = t0))
+        record(Turn(turnId, u.sessionId, text, u.source, "thinking", startedAt = t0, from = u.from))
         _activeTurn.value = turnId
         if (u.voice || u.source == "manual") lastRequest = text
         _state.value = "thinking"
@@ -625,6 +627,11 @@ class Supervisor(
         heardTextNow = text
         var d: Decision = guard(first, heard = text, heardOn = u.deviceId)
         lastActivity = clock()
+        // "What should I tell it?" was asked: these words are the message (they need no name).
+        pendingTell?.takeIf { clock() - it.second < 60_000 && u.source != "peer" }?.let { (peer, _) ->
+            pendingTell = null
+            d = tellDecision(peer, text.trim(), ask = false)
+        }
         if (!d.addressed) {
             // Kept in the conversation: context for what comes next, and the prompt stays cached.
             attempt.sent?.let { addHistory(it, Msg("assistant", NOT_ADDRESSED)) }
@@ -637,6 +644,7 @@ class Supervisor(
         // "Run the X workflow" (owner: the phone's 2B listed folders and apps instead, and "Wake PC" came out "WakeBC"):
         // the closest workflow name runs directly, whatever the model planned.
         workflowAsked(text)?.let { d = it }
+        tellAsked(text)?.let { d = it }
 
         // Addressed: work in steps. Each step: say (a progress update, or the answer on the last step), run its
         // actions, and if it said "continue", read the results and think again; up to maxSteps.
@@ -1669,6 +1677,44 @@ class Supervisor(
     private fun PlannedAction.isPlaceholderWeb() = (action.startsWith("web.") || action == "browser.open" || action == "url.open") &&
         args.values.any { v -> PLACEHOLDER_URL.containsMatchIn((v as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()) }
     private val PLACEHOLDER_URL = Regex("""\bexample\.(com|org|net)\b|\byour-?(site|domain|server)\.""", RegexOption.IGNORE_CASE)
+    private val JAV_NAMES = """(?:jav|javy|jay|jamey|jamie|jamy|janette|jane|jarvis|you\s?device)"""
+    private val TELL = Regex("""\b(?<verb>tell|ask|message|text|send\s+(?:a\s+)?message\s+to)\s+(?:$JAV_NAMES\s+)?(?:on|at)\s+(?:the\s+|my\s+)?(?<dev>computer|pc|desktop|laptop|phone|mobile|tablet)\b[\s,:]*(?:to\s+|that\s+|saying\s+)?(?<msg>.*)$""", RegexOption.IGNORE_CASE)
+    private val TELL_DEVICE = Regex("""\b(?<verb>tell|ask)\s+(?:my|the)\s+(?<dev>computer|pc|desktop|laptop|phone|mobile|tablet)\s+(?:to|that)\s+(?<msg>.+)$""", RegexOption.IGNORE_CASE)
+    /** "What should I tell it?" was asked: the Jav to tell, and when. */
+    @Volatile private var pendingTell: Pair<DeviceInfo, Long>? = null
+
+    /** The other Jav on a computer / phone (owner: "tell Jay on the computer …" never worked on the phone's 2B). */
+    private fun peerOn(word: String): DeviceInfo? {
+        val peers = _devices.value.filter { it.kind == "Jav" && it.connected && it.uuid != config.deviceId }
+        val want = if (word.lowercase() in setOf("phone", "mobile", "tablet")) "phone" else "computer"
+        val hosted = peers.filter { p -> _devices.value.any { d -> d.kind == want && (p.name.endsWith(d.name, true) || (d.model != null && p.name.endsWith(d.model, true))) } }
+        return hosted.singleOrNull() ?: peers.singleOrNull()?.takeIf { hosted.isEmpty() && peers.size == 1 && it.name.contains(want, true) }
+    }
+
+    private fun tellDecision(peer: DeviceInfo, msg: String, ask: Boolean): Decision {
+        val action = if (ask && "ai.ask" in peer.actions) "ai.ask" else "ai.tell"
+        log(LogLevel.INFO, "$action → ${peer.name}: \"$msg\" (direct)")
+        return Decision(addressed = true, reasoning = "message ${peer.name}", intent = "message ${peer.name}",
+            say = if (action == "ai.ask") "" else "Sent to ${peer.name}.", then = if (action == "ai.ask") "continue" else "listen",
+            actions = listOf(PlannedAction(peer.name, action, buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive(msg)) })))
+    }
+
+    /** "Tell / ask / send a message to Jav on the computer (to) …": straight to that Jav; no words yet → ask for them. */
+    private suspend fun tellAsked(text: String): Decision? {
+        val m = TELL.find(text) ?: TELL_DEVICE.find(text) ?: return null
+        refreshDevices(force = false)
+        val word = m.groups["dev"]!!.value
+        val peer = peerOn(word) ?: return Decision(addressed = true, reasoning = "no Jav on the $word", intent = "message Jav on the $word",
+            possible = false, say = "I can't reach Jav on the $word right now.", then = "listen")
+        val msg = m.groups["msg"]?.value.orEmpty().trim().trimEnd('.', '!', ' ').replace(Regex("""^(please\s+)""", RegexOption.IGNORE_CASE), "")
+        if (msg.isBlank()) {
+            pendingTell = peer to clock()
+            return Decision(addressed = true, reasoning = "ask what to tell ${peer.name}", intent = "message ${peer.name}",
+                say = "What should I tell it?", then = "listen")
+        }
+        return tellDecision(peer, msg, ask = m.groups["verb"]!!.value.equals("ask", true))
+    }
+
     private val TERMINAL_APP = Regex("""\b(kitty|konsole|terminal|xterm|alacritty|wezterm|foot|gnome-terminal|ptyxis|tilix|terminator|yakuake|cmd|powershell|termux)\b""", RegexOption.IGNORE_CASE)
     private val TYPE_WORDS = Regex("""\b(type|typing|write|enter|press|paste)\b""", RegexOption.IGNORE_CASE)
     private val RUN_WORKFLOW = Regex("""\b(?:run|start|do|play|execute|launch)\s+(?:the\s+|my\s+)?(?:(?:work\s?flow|routine)\s+(?:called\s+|named\s+)?(?<a>[\w' -]{1,40}?)|(?<b>[\w' -]{1,40}?)\s+(?:work\s?flow|routine))\b""", RegexOption.IGNORE_CASE)
