@@ -48,6 +48,15 @@ object ModelCatalog {
     private val q9bK = qwen("9B", "Q4_K_M", 5_680_522_464, "Smartest; needs ~7 GB of GPU memory")
     private val q08 = qwen("0.8B", "Q4_0", 507_154_688, "Tiny and fastest; often wrong")
 
+    private val visionSize = mapOf("0.8B" to 0L, "2B" to 668_227_264L, "4B" to 672_423_616L, "9B" to 918_166_080L)
+
+    /** The vision file for a Qwen3.5 model ("Qwen3.5-4B-Q4_K_M.gguf" → its mmproj), null for others. */
+    fun visionFor(e: ModelEntry): ModelEntry? {
+        val size = Regex("""Qwen3\.5-([0-9.]+B)-""").find(e.file)?.groupValues?.get(1) ?: return null
+        return ModelEntry("qwen3.5-${size.lowercase()}-vision", "Vision for Qwen3.5 $size", "llm/Qwen3.5-$size-mmproj-F16.gguf",
+            "$HF/Qwen3.5-$size-GGUF/resolve/main/mmproj-F16.gguf", visionSize[size] ?: 0, "Lets Jav look at your screen")
+    }
+
     fun forDevice(kind: String): List<ModelEntry> = when (kind) {
         "android-npu" -> listOf(q2b0, q08, q4b0, q2bK)
         "android" -> listOf(q2bK, q08, q2b0, q4bK)
@@ -56,7 +65,7 @@ object ModelCatalog {
 }
 
 /** A model row as the Models page shows it. */
-data class ModelRow(val entry: ModelEntry, val installed: Boolean, val recommended: Boolean)
+data class ModelRow(val entry: ModelEntry, val installed: Boolean, val recommended: Boolean, val vision: Boolean = false)
 
 /** A download in progress (or failed). */
 data class ModelDownload(val id: String, val done: Long, val total: Long, val error: String? = null, val bytesPerSec: Long = 0) {
@@ -96,6 +105,10 @@ class ModelStore(val dir: File, private val deviceKind: String) {
         val built = ModelCatalog.forDevice(deviceKind)
         return built.mapIndexed { i, e -> ModelRow(e, isInstalled(e), i == 0) } + custom().map { ModelRow(it, file(it).isFile, false) }
     }
+
+    /** Vision files for the Qwen3.5 sizes installed here (one per size). */
+    fun visionRows(): List<ModelRow> = rows().filter { it.installed }.mapNotNull { ModelCatalog.visionFor(it.entry) }
+        .distinctBy { it.id }.map { ModelRow(it, isInstalled(it), false, vision = true) }
 
     fun download(e: ModelEntry) {
         synchronized(jobs) {

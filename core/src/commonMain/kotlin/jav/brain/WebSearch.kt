@@ -99,6 +99,17 @@ class WebSearch(private val config: () -> BrainConfig) {
             }
         }
 
+        /** The same search on the engine's own page, for the owner's browser (the answer card's link button). */
+        fun browserUrl(c: BrainConfig, query: String): String {
+            val q = query.trim().encodeURLParameter()
+            return when (c.searchEngine) {
+                "wikipedia" -> "https://en.wikipedia.org/w/index.php?search=$q"
+                "searxng" -> c.searchUrl.trim().trimEnd('/') + "/search?q=$q"
+                "custom" -> c.searchUrl.trim().replace("%s", q)
+                else -> "https://duckduckgo.com/?q=$q"
+            }
+        }
+
         /** What the model reads. */
         fun render(hits: List<Hit>): String = if (hits.isEmpty()) "no results" else
             hits.mapIndexed { i, h -> "${i + 1}. ${h.title}: ${h.snippet} (${h.url})" }.joinToString("\n")

@@ -83,9 +83,12 @@ object BrainHolder {
                         android.system.Os.setenv("GGML_HEXAGON_DEVICES", "HTP0", true)
                     }
                     _status.value = "Loading ${f.name}${if (npu) " on the NPU" else ""}…"
-                    // 4 threads: the big cores of a phone SoC (little cores slow llama.cpp down).
-                    LocalLlm.open(f.absolutePath, config.model.contextSize, if (config.model.threads > 0) config.model.threads else 4, { startup += it },
-                        if (npu) -1 else 0)
+                    // 4 threads: the big cores of a phone SoC (little cores slow llama.cpp down). Freed when idle if the owner
+                    // chose so (unloadAfterMin), reloaded on the next request.
+                    jav.brain.IdleLlm({
+                        LocalLlm.open(f.absolutePath, config.model.contextSize, if (config.model.threads > 0) config.model.threads else 4, { startup += it },
+                            if (npu) -1 else 0)
+                    }, config.unloadAfterMin * 60_000L, System::currentTimeMillis).also { it.load() }
                 }
             }
             if (!llm.ready) startup += "model not ready: ${llm.name}. Push it: ./gradlew :app-android:pushModel"

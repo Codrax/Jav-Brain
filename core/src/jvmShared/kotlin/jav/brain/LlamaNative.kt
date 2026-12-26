@@ -27,7 +27,13 @@ object LlamaNative {
     external fun free(handle: Long)
     external fun systemInfo(): String
     external fun complete(handle: Long, prefix: String, suffix: String, grammar: String, maxTokens: Int, temperature: Float, callback: PieceCallback): String
+    external fun visionInit(handle: Long, mmprojPath: String, useGpu: Boolean, nThreads: Int, maxImageTokens: Int): Long
+    external fun visionFree(vision: Long)
+    external fun visionAsk(vision: Long, imagePath: String, prompt: String, maxTokens: Int): String
 }
+
+@Serializable
+private data class NativeVision(val text: String = "", val imageTokens: Int = 0, val promptMs: Long = 0, val genMs: Long = 0, val genTokens: Int = 0, val error: String? = null)
 
 @Serializable
 private data class NativeCompletion(
@@ -38,7 +44,8 @@ private data class NativeCompletion(
 )
 
 /** llama.cpp on this device. The system prompt's state is cached natively, so only the conversation is processed per request. */
-class LocalLlm private constructor(private var handle: Long, modelFile: String, val systemInfo: String, val threads: Int) : Llm {
+class LocalLlm private constructor(private var handle: Long, private val modelFile: String, val systemInfo: String, val threads: Int,
+                                   private val gpu: Boolean) : Llm {
     override val name = "llama.cpp · ${modelFile.substringAfterLast('/').substringAfterLast('\\')}"
     override val ready get() = handle != 0L
     private val lock = Mutex()
@@ -70,7 +77,45 @@ class LocalLlm private constructor(private var handle: Long, modelFile: String, 
             }
         }
 
+    // ------------------------------------------------------------------------------------------- vision
+    // The model's vision file sits next to it: Qwen3.5-4B-Q4_K_M.gguf → Qwen3.5-4B-mmproj*.gguf (Models page). Loaded on
+    // first use, so downloading it works without a restart.
+    private var vision = 0L
+    private val visionFile: java.io.File? get() {
+        val f = java.io.File(modelFile)
+        val family = f.name.substringBeforeLast("-Q").substringBeforeLast("-q")   // "Qwen3.5-4B"
+        return f.parentFile?.listFiles { x -> x.name.startsWith("$family-mmproj") && x.name.endsWith(".gguf") }?.minByOrNull { it.name }
+    }
+    override val canSee get() = handle != 0L && (vision != 0L || visionFile != null)
+    @Volatile var lastVision = ""
+        private set
+
+    override suspend fun see(image: ByteArray, question: String): String = lock.withLock {
+        withContext(Dispatchers.Default) {
+            if (vision == 0L) {
+                val vf = visionFile ?: throw IllegalStateException("no vision file for this model (Models page)")
+                // Phone: fewer image tokens (speed); PC: enough to read text on a screenshot.
+                val maxTok = if (System.getProperty("java.vm.vendor").orEmpty().contains("Android", true)) 768 else 1536
+                // The phone runs vision on the CPU (the NPU backend isn't tried with the image encoder).
+                val android = System.getProperty("java.vm.vendor").orEmpty().contains("Android", true)
+                vision = LlamaNative.visionInit(handle, vf.path, gpu && !android, threads, maxTok)
+                if (vision == 0L) throw IllegalStateException("could not load the vision file ${vf.name}")
+            }
+            val tmp = java.io.File.createTempFile("jav-see", ".img")
+            try {
+                tmp.writeBytes(image)
+                val prompt = "<|im_start|>user\n<__image__>\n$question<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+                val r = BrainJson.decodeFromString(NativeVision.serializer(), LlamaNative.visionAsk(vision, tmp.path, prompt, 300))
+                lastVision = "image ${r.imageTokens} tokens · read ${r.promptMs} ms · answer ${r.genTokens} tokens ${r.genMs} ms"
+                r.error?.let { throw IllegalStateException(it) }
+                r.text.trim()
+            } finally { tmp.delete() }   // nothing kept on disk
+        }
+    }
+
     override fun close() {
+        if (vision != 0L) LlamaNative.visionFree(vision)
+        vision = 0L
         if (handle != 0L) LlamaNative.free(handle)
         handle = 0L
     }
@@ -88,7 +133,7 @@ class LocalLlm private constructor(private var handle: Long, modelFile: String, 
             if (h == 0L) return MissingLlm("llama.cpp could not load $path")
             val info = LlamaNative.systemInfo()
             log("llama.cpp: model loaded in ${System.currentTimeMillis() - t0} ms, $t threads · $info")
-            return LocalLlm(h, path, info, t)
+            return LocalLlm(h, path, info, t, gpuLayers != 0)
         }
     }
 }

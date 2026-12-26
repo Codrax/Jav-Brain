@@ -72,6 +72,8 @@ data class BrainConfig(
     val searchEngine: String = "duckduckgo",
     /** searxng: the instance's address (https://searx.example); custom: a URL with %s for the query. */
     val searchUrl: String = "",
+    /** Free the language model after this many idle minutes (reloaded on the next request). 0 = keep it loaded. */
+    val unloadAfterMin: Int = 0,
 )
 
 /**

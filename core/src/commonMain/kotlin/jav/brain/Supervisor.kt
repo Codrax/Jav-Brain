@@ -88,7 +88,8 @@ class Supervisor(
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
         listOf("conversation") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web") else emptyList()),
-        listOf("conversation.reset", "devices.capabilities") + (if (webOn) listOf("web.search", "web.read") else emptyList()) + appActions.keys)
+        listOf("conversation.reset", "devices.capabilities") + (if (webOn) listOf("web.search", "web.read") else emptyList()) +
+            (if (llm.canSee) listOf("screen.look") else emptyList()) + appActions.keys)
     private val webOn get() = config.searchEngine != "off"
     private val web = WebSearch { config }
     /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings); they get the action's args. */
@@ -498,6 +499,29 @@ class Supervisor(
         }
     }
 
+    /**
+     * "What's on my screen?": a screenshot of that device (its screenshot.take, through the proxy; the image only lives
+     * in memory and a temp file the model reads) and the model's answer about it (owner's idea).
+     */
+    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+    private suspend fun look(args: JsonObject): ActionOutcome {
+        fun arg(k: String) = (args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+        val question = arg("question").ifBlank { "Describe what is on this screen." }
+        val g = gateway() ?: return ActionOutcome(self.name, "screen.look", false, error = "no proxy configured")
+        val name = arg("device")
+        val dev = _devices.value.firstOrNull { it.name.equals(name, true) } ?: _devices.value.firstOrNull { it.uuid == name }
+            ?: return ActionOutcome(self.name, "screen.look", false, error = "unknown device \"$name\"")
+        if ("screenshot.take" !in dev.actions) return ActionOutcome(self.name, "screen.look", false, error = "${dev.name} can't take screenshots (switched off or not allowed)")
+        val shot = g.control(dev.uuid, "screenshot.take", buildJsonObject { put("maxWidth", kotlinx.serialization.json.JsonPrimitive(1600)) }, 30_000)
+        val b64 = (shot.data?.get("base64") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        if (!shot.ok || b64 == null) return ActionOutcome(self.name, "screen.look", false, error = "screenshot failed: ${shot.error ?: "no image"}")
+        log(LogLevel.INFO, "looking at ${dev.name}'s screen: $question")
+        return try {
+            val seen = llm.see(kotlin.io.encoding.Base64.decode(b64), "$question Answer in at most three sentences; quote short visible text exactly.")
+            ActionOutcome(self.name, "screen.look", true, buildJsonObject { put("seen on ${dev.name}'s screen", kotlinx.serialization.json.JsonPrimitive(seen)) })
+        } catch (e: Exception) { ActionOutcome(self.name, "screen.look", false, error = e.message ?: "failed") }
+    }
+
     /** Everything each online device can do, the actions the model may not call included (owner: "a very exposed get capabilities"). */
     private fun capabilityList(): String = allDevices().filter { it.connected || it.uuid == SELF }.joinToString("\n") { d ->
         val (yours, ownerOnly) = d.actions.partition { it !in ActionHints.hidden }
@@ -527,6 +551,7 @@ class Supervisor(
                     ActionOutcome(self.name, a.action, true, buildJsonObject { put(if (a.action == "web.search") "results" else "text", kotlinx.serialization.json.JsonPrimitive(text)) })
                 } catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
             }
+            if (a.action == "screen.look") return look(a.args)
             if (a.action == "devices.capabilities") return ActionOutcome(self.name, a.action, true, buildJsonObject {
                 put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
             })
@@ -637,7 +662,7 @@ class Supervisor(
     internal fun ownerNotMe(say: String): String {
         val m = MY_NAME.find(say) ?: return say
         val name = m.groupValues[2].trim()
-        if (name.equals(config.name.ifBlank { "Jav" }, true) || name.lowercase() in setOf("jav", "javy", "jarvis")) return say
+        if (name.equals(config.name.ifBlank { "Jav" }, true) || name.lowercase() in setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "you device", "youdevy", "you devvy")) return say
         log(LogLevel.WARN, "said the owner's name as its own (\"${m.value}\"): fixed")
         return say.replaceRange(m.range, "Your name is $name")
     }
@@ -757,7 +782,7 @@ class Supervisor(
     private val COMMAND = Regex("""\b(call|dial|ring|phone|text|message|send|tell|play|pause|resume|stop|skip|next|previous|open|launch|start|close|quit|exit|kill|shut|turn|switch|set|mute|unmute|lock|unlock|volume|louder|quieter|remind|remember|forget|search|find|show|take|install|uninstall|restart|reboot|copy|type|press|hook|connect)\b""", RegexOption.IGNORE_CASE)
     private val YOUR_NAME = Regex("""\b(what'?s|what is|tell me) your name\b|\bwho are you\b|\bwhat are you called\b""", RegexOption.IGNORE_CASE)
     private val MY_NAME = Regex("""\b(my name is|my name's|i'?m called|i am called)\s+([\p{Lu}][\p{L}'-]*(?:\s+[\p{Lu}][\p{L}'-]*)?)""", RegexOption.IGNORE_CASE)
-    private val NAMES = setOf("jav", "javy", "jarvis", "hey", "yo")
+    private val NAMES = setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "youdevy", "devvy", "hey", "yo")
     private val AGAIN = Regex("""\b(again|one more time|once more|another one|redo|repeat( that| it)?|same thing|do it)\b""", RegexOption.IGNORE_CASE)
     private val FORGET = Regex("""\b(forget|remove|delete|erase)\b""", RegexOption.IGNORE_CASE)
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
@@ -766,7 +791,7 @@ class Supervisor(
     private val SEARCH_ASK = Regex("""\b(look (it |that |this )?up|search (the web|online|the internet|for)|google|check online|on the (web|internet))\b""", RegexOption.IGNORE_CASE)
     /** "Jav, look up how tall the Eiffel Tower is." → "how tall the Eiffel Tower is" */
     private fun searchQuery(heard: String): String = heard
-        .replace(Regex("""^\W*(hey\s+|ok\s+)?(jav|javy|jarvis|jav jav)\b\W*""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""^\W*(hey\s+|ok\s+)?(jav|javy|jarvis|jav jav|janette|jeanette|janet|jane|you\s*device|you\s*devv?y)\b\W*""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""\b(can you |could you |please |)(look (it |that |this )?up|search (the web|online|the internet)( for)?|search for|google|check online)( for)?\b""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""\b(on the (web|internet)|online)\b""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""\s+"""), " ").trim().trim('.', '?', '!', ',', ' ')

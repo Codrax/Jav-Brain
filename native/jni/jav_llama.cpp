@@ -9,6 +9,8 @@
 // Restoring snapshots (instead of trimming the KV cache) also works for hybrid/recurrent models like Qwen3.5.
 #include <jni.h>
 #include <llama.h>
+#include <mtmd.h>
+#include <mtmd-helper.h>
 
 #include <chrono>
 #include <cmath>
@@ -270,6 +272,111 @@ JNIEXPORT jstring JNICALL Java_jav_brain_LlamaNative_complete(
         ",\"genMs\":" + std::to_string(tGen) + ",\"stopped\":" + (stopped ? "true" : "false") +
         (err.empty() ? "" : ",\"error\":\"" + esc(err) + "\"") + "}";
     env->DeleteLocalRef(cbCls);
+    return utf8(env, json);
+}
+
+// ---------------------------------------------------------------------------------------------------- vision
+// Image questions ("what's on my screen?"): the vision encoder (mmproj) + a context of its own on the same model, so
+// the conversation's cached state is untouched. One image + one question in, a text answer out.
+
+struct JavVision {
+    Jav * j = nullptr;
+    mtmd_context * mctx = nullptr;
+    int n_ctx = 4096;
+    int threads = 4;
+    bool gpu = false;
+};
+
+JNIEXPORT jlong JNICALL Java_jav_brain_LlamaNative_visionInit(JNIEnv * env, jobject, jlong h, jstring jmmproj, jboolean useGpu,
+                                                              jint nThreads, jint maxImageTokens) {
+    auto * j = reinterpret_cast<Jav *>(h);
+    if (!j) return 0;
+    std::string path = jstr(env, jmmproj);
+    auto mp = mtmd_context_params_default();
+    mp.use_gpu = useGpu == JNI_TRUE;
+    mp.n_threads = nThreads;
+    mp.print_timings = false;
+    mp.warmup = false;
+    if (maxImageTokens > 0) mp.image_max_tokens = maxImageTokens;
+    mtmd_context * m = mtmd_init_from_file(path.c_str(), j->model, mp);
+    if (!m) return 0;
+    if (!mtmd_support_vision(m)) { mtmd_free(m); return 0; }
+    auto * v = new JavVision();
+    v->j = j; v->mctx = m; v->threads = nThreads; v->gpu = useGpu == JNI_TRUE;
+    return reinterpret_cast<jlong>(v);
+}
+
+JNIEXPORT void JNICALL Java_jav_brain_LlamaNative_visionFree(JNIEnv *, jobject, jlong vh) {
+    auto * v = reinterpret_cast<JavVision *>(vh);
+    if (!v) return;
+    mtmd_free(v->mctx);
+    delete v;
+}
+
+/**
+ * prompt: the whole ChatML text with "<__image__>" where the image goes. Returns JSON
+ * {"text","imageTokens","promptMs","genMs","genTokens","error"}.
+ */
+JNIEXPORT jstring JNICALL Java_jav_brain_LlamaNative_visionAsk(JNIEnv * env, jobject, jlong vh, jstring jimage, jstring jprompt, jint maxTokens) {
+    auto * v = reinterpret_cast<JavVision *>(vh);
+    std::string image = jstr(env, jimage), prompt = jstr(env, jprompt), err, text;
+    long long t0 = now_ms(), tPrompt = 0, tGen = 0;
+    int genTokens = 0; size_t imageTokens = 0;
+    const std::string mark = "<__image__>";
+    size_t at = prompt.find(mark);
+    if (at != std::string::npos) prompt.replace(at, mark.size(), mtmd_default_marker());
+
+    auto cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) v->n_ctx;
+    cp.n_batch = 1024; cp.n_ubatch = 1024;
+    cp.n_seq_max = 1;
+    cp.n_threads = v->threads; cp.n_threads_batch = v->threads;
+    llama_context * ctx = llama_init_from_model(v->j->model, cp);
+    mtmd_bitmap * bmp = nullptr;
+    mtmd_input_chunks * chunks = nullptr;
+    if (!ctx) err = "could not make a context for the image";
+    if (err.empty()) {
+        auto w = mtmd_helper_bitmap_init_from_file(v->mctx, image.c_str(), false, mtmd_helper_init_opt_default());
+        bmp = w.bitmap;
+        if (!bmp) err = "could not read the image";
+    }
+    llama_pos n_past = 0;
+    if (err.empty()) {
+        chunks = mtmd_input_chunks_init();
+        mtmd_input_text in = { prompt.c_str(), prompt.size(), true, true };
+        const mtmd_bitmap * bmps[] = { bmp };
+        if (mtmd_tokenize(v->mctx, chunks, &in, bmps, 1) != 0) err = "could not tokenize the image prompt";
+        else {
+            imageTokens = mtmd_helper_get_n_tokens(chunks);
+            if ((int) imageTokens + maxTokens > v->n_ctx) err = "image too large for the context";
+            else if (mtmd_helper_eval_chunks(v->mctx, ctx, chunks, 0, 0, (int32_t) cp.n_batch, true, &n_past) != 0) err = "image encode failed";
+        }
+    }
+    tPrompt = now_ms() - t0;
+    if (err.empty()) {
+        const llama_vocab * vocab = v->j->vocab;
+        const int nVocab = llama_vocab_n_tokens(vocab);
+        long long t1 = now_ms();
+        char buf[256];
+        while (genTokens < maxTokens && n_past < v->n_ctx) {
+            const float * logits = llama_get_logits_ith(ctx, -1);
+            llama_token id = 0;
+            for (int t = 1; t < nVocab; ++t) if (logits[t] > logits[id]) id = t;
+            if (llama_vocab_is_eog(vocab, id)) break;
+            int n = llama_token_to_piece(vocab, id, buf, sizeof buf, 0, false);
+            if (n > 0) text.append(buf, n);
+            genTokens++;
+            if (llama_decode(ctx, llama_batch_get_one(&id, 1)) != 0) { err = "decode failed while answering"; break; }
+            n_past++;
+        }
+        tGen = now_ms() - t1;
+    }
+    if (chunks) mtmd_input_chunks_free(chunks);
+    if (bmp) mtmd_bitmap_free(bmp);
+    if (ctx) llama_free(ctx);
+    std::string json = "{\"text\":\"" + esc(text) + "\",\"imageTokens\":" + std::to_string(imageTokens) +
+        ",\"promptMs\":" + std::to_string(tPrompt) + ",\"genMs\":" + std::to_string(tGen) + ",\"genTokens\":" + std::to_string(genTokens) +
+        (err.empty() ? "" : ",\"error\":\"" + esc(err) + "\"") + "}";
     return utf8(env, json);
 }
 

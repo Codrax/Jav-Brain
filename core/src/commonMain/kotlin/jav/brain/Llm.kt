@@ -34,6 +34,11 @@ interface Llm : AutoCloseable {
      */
     suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean = { true }): LlmResult
 
+    /** Can [see] answer questions about images right now (the vision file is there)? */
+    val canSee: Boolean get() = false
+    /** Answers [question] about an image (PNG/JPEG bytes). Throws when it can't. */
+    suspend fun see(image: ByteArray, question: String): String = throw IllegalStateException("this model can't see images")
+
     override fun close() {}
 }
 

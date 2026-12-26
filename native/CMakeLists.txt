@@ -46,11 +46,14 @@ if (JAV_NPU AND ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a")
     set(JAV_WITH_NPU ON)
 endif()
 
+# Image understanding (Qwen3.5's vision file, mmproj-*.gguf): llama.cpp's multimodal library, standalone.
+set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
 add_subdirectory(llama.cpp)
 
 find_package(JNI QUIET)   # desktop only; the NDK provides jni.h itself
 add_library(javllama SHARED jni/jav_llama.cpp)
-target_link_libraries(javllama PRIVATE llama)
+target_link_libraries(javllama PRIVATE llama mtmd)
 if (JAV_WITH_NPU)
     # The NPU library is built by an ExternalProject (Hexagon compiler); build v73 and ship it next to libjavllama.
     add_dependencies(javllama htp-v73)
