@@ -112,7 +112,7 @@ object ActionHints {
         "random.generate" to "kind: password, uuid, text, number, pin, name, first name, last name, city, country, place, language, color, word, coin or dice; count: how many (empty = 1); length: characters for password / text / pin, or a number's range (1-100); chars: for password / text, the kinds named, as words: lowercase, uppercase, numbers, symbols ('letters and numbers' = 'lowercase, uppercase, numbers'; 'uppercase and symbols' = 'uppercase, symbols'; empty = all four); file: a path to save them, one per line (e.g. ~/Documents/passwords.txt), empty = just tell them -> the values. Never make these up yourself",
         "math.calc" to "expression: the calculation, e.g. 17*23, (4+5)/3, sqrt(2), 15% * 80, 2^10, 5!, sin(30) (degrees) -> the exact result. Use it for every calculation; never work out numbers yourself",
         "notify.show" to "title?, text",
-        "browser.open" to "url: a web page",
+        "browser.open" to "url: a web page. Only when the owner wants to see it in their browser (open / show me / go to). To read a page or find something on it (a download link, a fact), use \"this Jav\" web.read",
         "launch.app" to "name: the app's name, e.g. WhatsApp, Kate, Spotify",
         "launch.open" to "path",
         "launch.list" to "query?",

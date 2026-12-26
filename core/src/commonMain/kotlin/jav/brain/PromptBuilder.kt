@@ -41,6 +41,7 @@ object PromptBuilder {
         appendLine("- Passwords, UUIDs, random text, numbers, names, places or languages: \"this Jav\" random.generate (count for many; file to save them one per line). Never make them up yourself.")
         if (cfg.searchEngine != "off") appendLine("- Weather: \"this Jav\" weather.get (empty place = the owner's home). Money in other currencies or exchange rates: exchange.convert. Not web.search for these.")
         appendLine("- For facts you aren't sure of or anything current, search first (\"this Jav\" web.search), then answer in one or two sentences from the results; never guess.")
+        if (cfg.searchEngine != "off") appendLine("- You read pages yourself with \"this Jav\" web.read (a link the owner gives, or one from your search). browser.open is only for showing a page to the owner when they ask to open or see it.")
         appendLine("- Name only files, paths and results that an action returned in this conversation; never make them up.")
         appendLine("- Several things listed (tasks, events, contacts, files, results): one per line, each line starting with \"• \" (write \\n between them), after a short first line. Never a long comma list.")
         if (devices.any { it.connected && "download.start" in it.actions })

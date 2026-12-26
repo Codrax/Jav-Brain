@@ -160,7 +160,10 @@ class WebSearch(private val config: () -> BrainConfig) {
         }
         val text = if (status in 200..299) withFiles(body, Html.article(body)) else ""
         val wall = status == 0 || status in setOf(202, 401, 403, 429, 503) || Regex("(?i)captcha|just a moment\\.\\.\\.|enable javascript|are you a robot|access denied").containsMatchIn(body.take(20_000)) && text.length < 600
-        if (!wall && text.length >= 200) return text.take(max)
+        // Text but no file links on a page about downloads (owner's Fabric installer page: its button is built by script).
+        val wantsFiles = !wall && text.length >= 200 && "Download links on this page" !in text &&
+            Regex("(?i)\\b(download|installer|get it|latest version|release)").containsMatchIn(text) && renderer != null
+        if (!wall && text.length >= 200 && !wantsFiles) return text.take(max)
         // A real browser, headless (owner: "spin up a headless browser so it fetches most sites correctly"): pages built
         // by JavaScript, robot checks that pass a browser, sites that refuse plain clients.
         renderer?.let { render ->
@@ -170,6 +173,7 @@ class WebSearch(private val config: () -> BrainConfig) {
                 if (t.length >= 200) return t.take(max)
             }
         }
+        if (wantsFiles) return text.take(max)
         val summary = Html.description(body)
         if (summary.length >= 40) return "(only the page's summary could be read) $summary"
         val why = when {

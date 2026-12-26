@@ -505,6 +505,25 @@ class WorkflowsTest {
         assertEquals("done", b.jobs.value.single().state)
     }
 
+    // Owner: "it keeps using browser.open instead of its own headless browser".
+    @Test fun readingAPageIsWebReadNotTheBrowser() = runBlocking {
+        val gw = object : DeviceGateway {
+            val calls = mutableListOf<String>()
+            override suspend fun devices() = listOf(DeviceInfo("pc1", "codrut-desktop", "linux", true, listOf("browser"), listOf("browser.open")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome { calls += action; return ActionOutcome("codrut-desktop", action, true) }
+        }
+        var n = 0
+        val llm = FakeLlm { if (n++ == 0) """{"addressed": true, "then": "listen", "say": "Reading the page.", "actions": [{"device": "codrut-desktop", "action": "browser.open", "args": {"url": "https://fabricmc.net/use/installer/"}}]}"""
+            else """{"addressed": true, "then": "listen", "say": "Done.", "actions": []}""" }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, find the latest Fabric loader jar and download it")
+        withTimeout(10_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        val acts = b.turns.value.first().steps.flatMap { it.actions }.map { it.action }
+        assertEquals("web.read", acts.first(), acts.toString())
+        assertTrue("browser.open" !in gw.calls)
+        assertTrue(b.turns.value.first().steps.size >= 2)   // it reads the result in another step
+    }
+
     @Test fun closestWorkflowName() {
         val names = listOf("Wake PC", "Morning routine", "Night")
         assertEquals("Wake PC", closestName("WakeBC", names))

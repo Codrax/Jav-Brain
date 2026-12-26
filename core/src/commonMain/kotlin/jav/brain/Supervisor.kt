@@ -1564,6 +1564,18 @@ class Supervisor(
             }
             if (swapped != d.actions) d = d.copy(actions = swapped)
         }
+        // Reading a page is Jav's own web.read (its headless browser), not a tab in the owner's browser (owner: "it keeps
+        // using browser.open instead of its own headless browser": "find the Fabric loader jar and download it" opened
+        // the page, then said "Reading the page…" and stopped). The browser only when the owner asks to see it.
+        if (heard != null && webOn && !BROWSER_WORD.containsMatchIn(heard) && d.actions.any { it.action == "browser.open" }) {
+            val swapped = d.actions.map { a ->
+                val url = (a.args["url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (a.action != "browser.open" || !url.startsWith("http")) a
+                else PlannedAction(self.name, "web.read", buildJsonObject { put("url", kotlinx.serialization.json.JsonPrimitive(url)) })
+                    .also { log(LogLevel.WARN, "browser.open $url without asking for the browser → web.read") }
+            }
+            if (swapped != d.actions) d = d.copy(actions = swapped, then = "continue")
+        }
         // "Save those pictures": the last search's pictures, not whatever link the model copied (it saved Google's page).
         // With no search yet, savePictures says so (the 2B made up an unsplash link).
         if (heard != null && PICTURE_WORD.containsMatchIn(heard)) {
@@ -1879,7 +1891,7 @@ class Supervisor(
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
     private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
-    private val BROWSER_WORD = Regex("""\b(browser|open|show me|tab|chrome|firefox)\b""", RegexOption.IGNORE_CASE)
+    private val BROWSER_WORD = Regex("""\b(browser|open|show me|tab|chrome|firefox|waterfox|visit|go to|navigate to|take me to|bring up|pull up)\b""", RegexOption.IGNORE_CASE)
     private val NOT_WEB = Regex("""\b(contacts?|numbers?|messages?|texts?|sms|files?|folders?|apps?|settings|browser|chrome|firefox|tab)\b""", RegexOption.IGNORE_CASE)
     private val PICTURE_WORD = Regex("""\b(pictures?|images?|photos?|pics?)\b""", RegexOption.IGNORE_CASE)
 

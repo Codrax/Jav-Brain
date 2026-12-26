@@ -320,3 +320,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   goes through a headless browser (`WebSearch.renderer`): PC = the bundled chrome-headless-shell (`HeadlessBrowser`,
   `scripts/fetch-chromium.sh` into chromium/, not committed; `--dump-dom`, a plain Chrome user agent), phone = an
   off-screen WebView (`WebViewPage`, the rendered outerHTML). No renderer when the shell isn't there.
+- **browser.open is for showing, web.read for reading** (owner: "it keeps using browser.open instead of its own headless
+  browser": asked to find and download the Fabric loader jar, the 4B opened the page in the owner's browser, said "Reading the
+  page…" and stopped). Guard: browser.open with no words for the browser (open, show me, go to, visit, browser…) becomes
+  "this Jav" web.read and the turn continues; hint + prompt rule say so. A page with text but no file links that talks about
+  downloads also goes through the headless browser (Fabric's button is built by script: fabric-installer-2.0.1.jar).
