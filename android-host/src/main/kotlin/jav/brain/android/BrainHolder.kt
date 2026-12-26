@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Log
 import jav.brain.BrainConfig
 import jav.brain.BrainRuntime
+import jav.brain.loadsLocally
 import jav.brain.BrainJson
 import jav.brain.BrainServer
 import jav.brain.CapClient
@@ -69,6 +70,7 @@ object BrainHolder {
             val startup = mutableListOf<String>()
             val llm = when (config.model.kind) {
                 "openai" -> OpenAiLlm(config.model, System::currentTimeMillis)
+                "none", "offload" -> jav.brain.MissingLlm(config.model.kind)   // BrainRuntime puts the real one in
                 else -> {
                     // The NPU runs Q4_0: prefer that file while the config still names the generic default.
                     val q40 = File(modelDir(app), "llm/Qwen3.5-2B-Q4_0.gguf")
@@ -91,7 +93,7 @@ object BrainHolder {
                     }, config.unloadAfterMin * 60_000L, System::currentTimeMillis).also { it.load() }
                 }
             }
-            if (!llm.ready) startup += "model not ready: ${llm.name}. Push it: ./gradlew :app-android:pushModel"
+            if (!llm.ready && config.model.loadsLocally) startup += "model not ready: ${llm.name}. Push it: ./gradlew :app-android:pushModel"
             // The same wiring as every host (BrainRuntime): proxy, this Jav's device link (identity in app storage), API.
             val rt = BrainRuntime.start(config, llm, app.filesDir, File(app.filesDir, "link"), startup, askTrust = askTrust)
             val b = rt.brain

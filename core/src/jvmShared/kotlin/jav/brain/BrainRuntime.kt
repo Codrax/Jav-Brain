@@ -35,7 +35,7 @@ class BrainRuntime private constructor(
          */
         fun start(
             config: BrainConfig,
-            llm: Llm,
+            llm0: Llm,
             dataDir: File,
             linkDir: File,
             startupLog: List<String> = emptyList(),
@@ -59,6 +59,13 @@ class BrainRuntime private constructor(
                 { brain.log(LogLevel.INFO, it) },
             ) else StaticKnowledge(fallback)
             var server: BrainServer? = null
+            // No model / Proxy Offload (owner): nothing loaded here; offload calls another Jav's model through the proxy.
+            val llm = when (config.model.kind) {
+                "none" -> MissingLlm("no model selected")
+                "offload" -> OffloadLlm({ cap }, config.model.offloadTo, System::currentTimeMillis)
+                else -> llm0
+            }
+            if (llm !== llm0) llm0.close()
             // Jav's voice: a socket kept open (ws://, Jav-Output), or POSTs (http://, older outputs).
             val voice = config.outputUrl.trim()
             val output = MultiOutput(when {

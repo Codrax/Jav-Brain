@@ -4,8 +4,13 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class ModelConfig(
-    /** "local" = llama.cpp on this device (GGUF file); "openai" = any OpenAI-compatible server (Ollama, LM Studio, online APIs). */
+    /**
+     * "local" = llama.cpp on this device (GGUF file); "openai" = any OpenAI-compatible server (Ollama, LM Studio, online APIs);
+     * "none" = no model (owner: Jav answers "No model selected"); "offload" = another Jav's model, through the proxy ([offloadTo]).
+     */
     val kind: String = "local",
+    /** offload: the other Jav, its proxy uuid (or name). */
+    val offloadTo: String = "",
     /** local: GGUF file, relative to the model folder or absolute. */
     val path: String = "llm/Qwen3.5-2B-Q4_K_M.gguf",
     /** local: context window in tokens (prompt + history + reply). 0 = auto: 16384 on a PC, 8192 on a phone. */
@@ -26,6 +31,9 @@ data class ModelConfig(
     val maxTokens: Int = 400,
     val temperature: Float = 0f,
 )
+
+/** Hosts load a model file only for "local" (none / offload / openai load nothing here). */
+val ModelConfig.loadsLocally: Boolean get() = kind != "none" && kind != "offload" && kind != "openai"
 
 @Serializable
 data class BrainConfig(

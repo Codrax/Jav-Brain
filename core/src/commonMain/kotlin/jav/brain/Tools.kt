@@ -40,6 +40,8 @@ object ActionHints {
         "android-call.dial" to listOf("to"),
         "android-message.send" to listOf("to", "text"),
         "filesystem.move" to listOf("from", "to"),
+        "filesystem.create" to listOf("path", "text"),
+        "filesystem.download" to listOf("url", "to"),
         "web.search" to listOf("query"),
         "desktops.switch" to listOf("to"),
         "screen.look" to listOf("device", "question"),
@@ -68,6 +70,8 @@ object ActionHints {
         "filesystem.stat" to "path", "filesystem.mkdir" to "path", "filesystem.delete" to "path",
         "screenshot.take" to "", "screenshot.save" to "take a screenshot and save it -> the file's path",
         "filesystem.move" to "from, to: full paths (~ = home); to may be a folder. Use paths from filesystem.list, never invented ones",
+        "filesystem.create" to "path: a new file, e.g. ~/Downloads/notes.txt (~ = home), text: what's in it. For: make / write / create a (text) file",
+        "filesystem.download" to "url: a web link, or pictures (every picture of the last search) or picture:N (one of them), to: a folder, e.g. ~/Downloads. For: save / download those images, that page, this file",
         "web.search" to "query: search the web for facts you don't know or anything that changes (news, who won, weather, prices, scores, recent events) -> titles, snippets, links. Your memory is out of date for these: search",
         "web.read" to "url: a link copied exactly from the search results (never a made-up address); read one page when the snippets aren't enough, at most once per question (weather and news: answer from the snippets)",
         "screen.look" to "device: whose screen (the one the owner is on unless they name another), question: what to find out -> what's on that screen now. For what's on my screen / read this / what does this error say / what am I looking at",
@@ -114,7 +118,7 @@ object ActionHints {
         "filesystem.read", "screenshot.take", "process.list", "services.list", "window.list", "launch.list",
         "process.run", "process.kill", "filesystem.delete", "filesystem.write", "android-install.apk",
         "packages.install", "packages.remove", "packages.upgrade", "services.control",
-        "knowledge.get", "knowledge.list", "knowledge.set", "ai.ask", "ai.info",
+        "knowledge.get", "knowledge.list", "knowledge.set", "ai.ask", "ai.info", "ai.complete",
     )
 
     fun describe(action: String) = action + "(" + (args[action] ?: "") + ")"

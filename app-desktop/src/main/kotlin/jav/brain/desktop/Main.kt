@@ -11,6 +11,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import jav.brain.ActionOutcome
 import jav.brain.BrainConfig
+import jav.brain.MissingLlm
 import jav.brain.BrainJson
 import jav.brain.BrainServer
 import jav.brain.CapClient
@@ -105,6 +106,7 @@ fun main(args: Array<String>) {
     val startup = mutableListOf<String>()
     val llm = when (config.model.kind) {
         "openai" -> OpenAiLlm(config.model, System::currentTimeMillis)
+        "none", "offload" -> MissingLlm(config.model.kind)   // BrainRuntime puts the real one in
         else -> {
             val f = File(config.model.path).let { if (it.isAbsolute) it else File(modelDir, config.model.path) }
             LocalLlm.open(f.absolutePath, config.model.contextSize, config.model.threads, { startup += it },

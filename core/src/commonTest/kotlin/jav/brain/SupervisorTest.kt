@@ -584,3 +584,37 @@ class WhoIsWhoTest {
         assertTrue(out.said.none { it.startsWith("My name is Codrut") })
     }
 }
+
+class NoModelAndOffloadTest {
+    @Test fun noModelSaysSoOncePerConversation() = runBlocking {
+        val said = mutableListOf<String>()
+        val llm = FakeLlm { error("no model must not be called") }
+        val b = Supervisor(BrainConfig(model = ModelConfig(kind = "none")), llm, { null }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) { if (d.type == "say") said += d.text } }, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what time is it?"))
+        b.onEvent(BrainEvent("transcript", "s1", text = "and the date?"))
+        withTimeout(5_000) { while (b.turns.value.size < 2) delay(10) }
+        delay(100)
+        assertEquals(1, said.size)
+        assertTrue(said[0].startsWith("No model selected"))
+    }
+
+    @Test fun offloadSendsThePromptToTheOtherJav() = runBlocking {
+        var asked: JsonObject? = null
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("pc-uuid", "Jav on codrut-desktop", "brain", true, listOf("ai"), listOf("ai.complete")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+                assertEquals("pc-uuid", uuid); assertEquals("ai.complete", action); asked = args
+                return ActionOutcome("", action, true, buildJsonObject { put("text", JsonPrimitive("""{"addressed":true}""")); put("genTokens", JsonPrimitive(5)) })
+            }
+        }
+        val l = OffloadLlm({ gw }, "pc-uuid", System::currentTimeMillis)
+        var streamed = ""
+        val r = l.complete(Prompt("sys", listOf(Msg("user", "hi"))), "root ::= x", 300, 0f) { streamed = it; true }
+        assertEquals("""{"addressed":true}""", r.text); assertEquals(r.text, streamed); assertEquals(5, r.genTokens)
+        assertEquals("sys", (asked!!["system"] as JsonPrimitive).content)
+        assertEquals("root ::= x", (asked!!["grammar"] as JsonPrimitive).content)
+        assertEquals("offloaded to Jav on codrut-desktop", l.name)
+    }
+}

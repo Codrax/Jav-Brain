@@ -319,6 +319,17 @@ class Supervisor(
 
     private suspend fun handle(u: Utterance) {
         if (isQuiet(u.sessionId)) { log(LogLevel.DEBUG, "another Jav answers session ${u.sessionId?.take(8)}: ignored \"${u.text}\""); return }
+        // No model chosen (owner): one short reply per conversation, nothing else.
+        if (config.model.kind == "none") {
+            val id = nextTurnId++; u.turnId = id
+            record(Turn(id, u.sessionId, u.text, u.source, "done", startedAt = clock()))
+            if (u.sessionId == null || u.sessionId != noModelSaid) {
+                noModelSaid = u.sessionId
+                update(id) { it.copy(steps = listOf(Step(1, say = NO_MODEL)), decision = Decision(addressed = true, say = NO_MODEL)) }
+                say(u.sessionId, NO_MODEL)
+            }
+            return
+        }
         val t0 = clock()
         var text = u.text
         val turnId = nextTurnId++
@@ -573,8 +584,11 @@ class Supervisor(
                         val pics = async { web.images(arg) }
                         val text = web.searchText(arg)
                         val imgs = pics.await()
+                        if (imgs.isNotEmpty()) lastPictures = imgs
                         ActionOutcome(self.name, a.action, true, buildJsonObject {
                             put("results", kotlinx.serialization.json.JsonPrimitive(text))
+                            // The model sees how many, not the links: filesystem.download url=pictures saves them.
+                            if (imgs.isNotEmpty()) put("pictures", kotlinx.serialization.json.JsonPrimitive("${imgs.size} (save with filesystem.download url=pictures or picture:1..${imgs.size})"))
                             if (imgs.isNotEmpty()) put("images", BrainJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(WebSearch.ImageHit.serializer()), imgs))
                         })
                     }
@@ -591,6 +605,7 @@ class Supervisor(
         val g = gateway() ?: return ActionOutcome(a.device, a.action, false, error = "no proxy configured")
         val dev = _devices.value.firstOrNull { it.name.equals(a.device, true) } ?: _devices.value.firstOrNull { it.uuid == a.device }
             ?: return ActionOutcome(a.device, a.action, false, error = "unknown device").also { log(LogLevel.WARN, "unknown device ${a.device}") }
+        if (a.action == "filesystem.download") pictureLinks(a.args)?.let { links -> return savePictures(g, dev, a, links) }
         // One action never holds the request for more than a minute (a device or the proxy that never answers).
         val r = try {
             kotlinx.coroutines.withTimeoutOrNull(ACTION_LIMIT_MS) { g.control(dev.uuid, a.action, a.args) }
@@ -600,6 +615,42 @@ class Supervisor(
         }.copy(device = dev.name)
         log(if (r.ok) LogLevel.INFO else LogLevel.WARN, "${dev.name}: ${a.action}(${a.args}) → ${if (r.ok) "ok" else r.error}")
         return r
+    }
+
+    @Volatile private var noModelSaid: String? = null
+    private val NO_MODEL = "No model selected. Pick one in Settings, Brain, Models."
+
+    /** The pictures of the last web search (the model saves them by "pictures" / "picture:N", never by link). */
+    @Volatile private var lastPictures: List<WebSearch.ImageHit> = emptyList()
+
+    /** filesystem.download's url = "pictures" / "images" / "picture:N" → the full-size links; null = an ordinary link. */
+    private fun pictureLinks(args: JsonObject): List<String>? {
+        val u = (args["url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.lowercase() ?: return null
+        if (u.startsWith("http")) return null
+        val all = lastPictures.map { it.full.ifBlank { it.thumb } }.filter { it.startsWith("http") }
+        if (Regex("^(the )?(pictures|images|photos|all)$").matches(u)) return all
+        val n = Regex("^(picture|image|photo)[:# ]?(\\d+)$").find(u)?.groupValues?.get(2)?.toIntOrNull() ?: return null
+        return listOfNotNull(all.getOrNull(n - 1)).ifEmpty { listOf("") }
+    }
+
+    private suspend fun savePictures(g: DeviceGateway, dev: DeviceInfo, a: PlannedAction, links: List<String>): ActionOutcome {
+        if (links.isEmpty() || links.all { it.isEmpty() })
+            return ActionOutcome(dev.name, a.action, false, error = if (lastPictures.isEmpty()) "no pictures from a search yet: search first" else "there are only ${lastPictures.size} pictures")
+        val saved = mutableListOf<String>(); val failed = mutableListOf<String>()
+        for (link in links) {
+            val args = JsonObject(a.args + ("url" to kotlinx.serialization.json.JsonPrimitive(link)))
+            val r = try {
+                kotlinx.coroutines.withTimeoutOrNull(ACTION_LIMIT_MS) { g.control(dev.uuid, a.action, args) }
+                    ?: ActionOutcome(dev.name, a.action, false, error = "didn't answer")
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { ActionOutcome(dev.name, a.action, false, error = e.message) }
+            if (r.ok) (r.data?.get("path") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.let { saved += it } else failed += (r.error ?: "failed")
+        }
+        log(if (failed.isEmpty()) LogLevel.INFO else LogLevel.WARN, "${dev.name}: saved ${saved.size} of ${links.size} pictures" + if (failed.isEmpty()) "" else " (${failed.first()})")
+        if (saved.isEmpty()) return ActionOutcome(dev.name, a.action, false, error = failed.firstOrNull() ?: "failed")
+        return ActionOutcome(dev.name, a.action, true, buildJsonObject {
+            put("saved", kotlinx.serialization.json.JsonPrimitive("${saved.size} pictures in ${saved.first().substringBeforeLast('/')}"))
+            if (failed.isNotEmpty()) put("failed", kotlinx.serialization.json.JsonPrimitive("${failed.size} (${failed.first()})"))
+        })
     }
 
     @Volatile private var lastSpokeAt = 0L

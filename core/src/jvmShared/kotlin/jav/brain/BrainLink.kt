@@ -5,6 +5,7 @@ import jav.dcm.Capability
 import jav.dcm.DcmConfigFile
 import jav.dcm.DcmEngine
 import jav.dcm.act
+import jav.dcm.intOr
 import jav.dcm.result
 import jav.dcm.str
 import jav.dcm.strOrNull
@@ -54,6 +55,8 @@ class BrainLink(
  *                          tells the owner or acts on it
  *   ai.ask {text}          a question: this Jav thinks it through and answers ({answer})
  *   ai.info                name, model, processor, state
+ *   ai.complete {system, messages, grammar?, maxTokens?, temperature?}  one model call for a Jav that offloads to this one
+ *                          (Proxy Offload) → {text, promptTokens, promptMs, genTokens, genMs}
  */
 class AiCapability(private val brain: () -> Supervisor?) :
     Capability("ai", "Jav brain", "Messages and questions for this Jav, and its status") {
@@ -64,6 +67,19 @@ class AiCapability(private val brain: () -> Supervisor?) :
             result("delivered" to true)
         },
         "ask" to act { a -> result("answer" to b().ask(a.str("text"))) },
+        "complete" to act { a ->
+            val s = b()
+            if (!s.config.model.loadsLocally && s.config.model.kind != "openai") throw ActionException("${s.config.name} on ${s.config.deviceId} has no model of its own")
+            val msgs = (a["messages"] as? kotlinx.serialization.json.JsonArray).orEmpty().map { m ->
+                val o = m as kotlinx.serialization.json.JsonObject
+                Msg((o["role"] as kotlinx.serialization.json.JsonPrimitive).content, (o["content"] as kotlinx.serialization.json.JsonPrimitive).content)
+            }
+            val temp = (a["temperature"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toFloatOrNull() ?: 0f
+            s.log(LogLevel.INFO, "model call for another Jav (Proxy Offload)")
+            val r = s.llm.complete(Prompt(a.str("system"), msgs), a.strOrNull("grammar"), a.intOr("maxTokens", 400), temp)
+            r.error?.let { throw ActionException(it) }
+            result("text" to r.text, "promptTokens" to r.promptTokens, "promptMs" to r.promptMs, "genTokens" to r.genTokens, "genMs" to r.genMs)
+        },
         "info" to act { _ ->
             val s = b()
             result("name" to s.config.name, "device" to s.config.deviceId, "model" to s.llm.name,
