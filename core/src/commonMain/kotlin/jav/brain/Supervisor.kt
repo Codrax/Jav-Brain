@@ -1611,6 +1611,8 @@ class Supervisor(
         for ((action, words, why) in listOf(
             Triple("process.kill", END_WORDS, "to end a program"),
             Triple("filesystem.delete", DELETE_WORDS, "to delete something"),
+            Triple("android.deletetask", DELETE_WORDS, "to delete a task"),
+            Triple("calendar.delete", DELETE_WORDS, "to delete an event"),
             Triple("filesystem.write", WRITE_WORDS, "to change or overwrite a file"),
         )) if (heard != null && d.actions.any { it.action == action } && !words.containsMatchIn(heard)) {
             log(LogLevel.WARN, "blocked $action: \"$heard\" doesn't ask $why")
