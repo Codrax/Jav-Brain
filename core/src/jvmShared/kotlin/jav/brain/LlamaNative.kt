@@ -3,6 +3,7 @@ package jav.brain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayOutputStream
@@ -59,7 +60,8 @@ class LocalLlm private constructor(private var handle: Long, modelFile: String, 
                 val json = LlamaNative.complete(handle, ChatMl.system(prompt.system), ChatMl.turns(prompt.messages), grammar ?: "",
                     maxTokens, temperature) { piece ->
                     bytes.write(piece)
-                    onText(bytes.toString(Charsets.UTF_8))
+                    // A cancelled turn (the owner closed Jav) stops generating at the next token.
+                    isActive && onText(bytes.toString(Charsets.UTF_8))
                 }
                 val r = BrainJson.decodeFromString(NativeCompletion.serializer(), json)
                 lastPrefixCached = r.prefixCached; lastPrefixTokens = r.prefixTokens

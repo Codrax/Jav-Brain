@@ -462,3 +462,35 @@ class QuitGuardTest {
         }
     }
 }
+
+class CancelTest {
+
+    @Test fun closingJavStopsTheRequest() = runBlocking {
+        val calls = mutableListOf<String>()
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("p", "PC", "pc", true, listOf("info"), listOf("info.get")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome { calls += action; return ActionOutcome("", action, true) }
+        }
+        val thinking = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : Llm {
+            override val name = "slow"
+            override val ready = true
+            override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean): LlmResult {
+                thinking.complete(Unit)
+                delay(10_000)   // cancelled long before this
+                return LlmResult("""{"addressed":true,"reasoning":"x","intent":"x","possible":true,"then":"listen","say":"Checking.","actions":[{"device":"PC","action":"info.get","args":{}}]}""")
+            }
+        }
+        val out = FakeOutput()
+        val b = Supervisor(BrainConfig(), slow, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, out, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, what's my battery?"))
+        withTimeout(5_000) { thinking.await() }
+        b.cancel()
+        withTimeout(2_000) { while (b.turns.value.firstOrNull()?.status != "dropped (cancelled)") delay(10) }
+        delay(300)
+        assertTrue(calls.isEmpty(), "no actions after cancel")
+        assertTrue(out.said.isEmpty(), "nothing said")
+        assertEquals("idle", b.state.value)
+    }
+}

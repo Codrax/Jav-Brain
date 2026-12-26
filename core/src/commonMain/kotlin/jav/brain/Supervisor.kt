@@ -102,6 +102,26 @@ class Supervisor(
     private val speaking = ArrayDeque<LongArray>()
     private var devicesAt = 0L
     private var loop: Job? = null
+    @Volatile private var current: Job? = null
+
+    /**
+     * The owner closed Jav mid-request (Javy's overlay): stop the turn being worked on (the model call, actions still
+     * running), drop what's queued, and ignore anything more from that session. What already ran stays done.
+     */
+    fun cancel() {
+        val sid = sessionId ?: pending?.sessionId
+        sid?.let { quiet += it }
+        while (inbox.tryReceive().isSuccess) { }
+        pending = null
+        _live.value = null
+        current?.cancel()
+        _turns.value.firstOrNull()?.let { t ->
+            if (t.status != "done" && t.status != "error" && t.status != "not for me" && !t.status.startsWith("dropped"))
+                update(t.id) { it.copy(status = "dropped (cancelled)") }
+        }
+        _state.value = "idle"
+        log(LogLevel.INFO, "cancelled by the owner")
+    }
 
     private class Utterance(val sessionId: String?, val text: String, val source: String, val audioStart: Long?, val audioEnd: Long?,
                             /** The device it was said on (VA's deviceId), or "" for this brain's own device. */
@@ -144,7 +164,13 @@ class Supervisor(
     fun start() {
         loop = scope.launch {
             for (u in inbox) {
-                runCatching { handle(u) }.onFailure { if (it is CancellationException) throw it; log(LogLevel.ERROR, "turn failed: ${it.message}") }
+                // Each turn in its own job, so the owner can cancel it ([cancel]) without stopping the loop.
+                val job = scope.launch {
+                    runCatching { handle(u) }.onFailure { if (it !is CancellationException) log(LogLevel.ERROR, "turn failed: ${it.message}") }
+                }
+                current = job
+                job.join()
+                current = null
                 u.answer?.let { a ->
                     val t = _turns.value.firstOrNull { it.id == u.turnId }
                     a.complete(t?.steps?.lastOrNull { it.say.isNotBlank() }?.say ?: t?.decision?.say.orEmpty())

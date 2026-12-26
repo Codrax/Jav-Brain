@@ -124,6 +124,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - `gender` ("", male, female, neutral) adds one line to the prompt (how Jav refers to itself). Javy's Customize page sets it and `name`.
 - `Supervisor.appActions`: actions the host app adds to "this Jav" (Javy: `app.settings`, `app.quit`; hints in
   Tools.kt). app.quit is guarded (QUIT_SELF): only for words about Jav itself ("close kcalc" made the 4B quit).
+- `Supervisor.cancel()`: the owner closed Jav mid-request (Javy): each turn runs in its own job, cancelling it stops
+  the model at the next token and any action calls still running; queued input is dropped and the session ignored.
 - `CapClient.askTrust` / `BrainRuntime.start(askTrust)` / `BrainHolder.askTrust`: ask-first certificate mode for apps
   with a screen (Javy): unknown or changed proxy certificates are refused and reported. Null = trust on first use.
 - `Supervisor.control()` lets the host app run a proxy action (Javy saves personality/facts with knowledge.set, hidden from the model).
