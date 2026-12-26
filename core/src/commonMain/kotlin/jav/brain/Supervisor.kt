@@ -352,7 +352,7 @@ class Supervisor(
             _state.value = "idle"
             return
         }
-        var d: Decision = guard(first, heard = text)
+        var d: Decision = guard(first, heard = text, heardOn = u.deviceId)
         lastActivity = clock()
         if (!d.addressed) {
             // Kept in the conversation: context for what comes next, and the prompt stays cached.
@@ -713,8 +713,22 @@ class Supervisor(
      * Small models sometimes say "Calling 0712…" with no action at all. Catch claims of doing something that
      * aren't backed by an action, and say the truth instead. Also: nothing to wait for without actions.
      */
-    private fun guard(d0: Decision, afterResults: Boolean = false, heard: String? = null): Decision {
+    private fun guard(d0: Decision, afterResults: Boolean = false, heard: String? = null, heardOn: String = ""): Decision {
         var d = d0
+        // Muting / quieting Jav needs words about Jav or listening (owner: "pause" means the music; "Javy, pause" made
+        // the 4B mute Jav). "pause" / "stop" / "resume" alone become media.key on the device they're talking on.
+        if (heard != null && d.actions.any { it.action == "app.mute" || it.action == "app.quiet" } && !MUTE_SELF.containsMatchIn(heard)) {
+            log(LogLevel.WARN, "blocked app.mute/app.quiet: \"$heard\" isn't about Jav or listening")
+            val kept = d.actions.filter { it.action != "app.mute" && it.action != "app.quiet" }
+            val key = MEDIA_WORD.find(heard)?.groupValues?.get(1)?.lowercase()?.let { if (it == "resume" || it == "unpause") "play" else if (it == "stop") "pause" else it }
+            val dev = _devices.value.firstOrNull { it.connected && "media" in it.capabilities && (it.name.equals(heardOn.ifBlank { config.deviceId }, true) ||
+                it.model.equals(heardOn.ifBlank { config.deviceId }, true)) }
+            d = if (key != null && dev != null && kept.isEmpty())
+                d.copy(actions = listOf(PlannedAction(dev.name, "media.key", buildJsonObject { put("key", kotlinx.serialization.json.JsonPrimitive(key)) })),
+                    then = "listen", possible = true, say = if (key == "pause") "Paused." else "Playing.")
+            else d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
+                say = if (kept.isEmpty()) "Okay." else d.say)
+        }
         // Deleting long-term knowledge needs the owner's explicit words: "forget/remove/delete" and something from
         // that fact. "Clear your memory of this chat" made a 2B delete "The owner's cat is called Star."
         if (heard != null && d.actions.any { it.action == "knowledge.forget" }) {
@@ -804,6 +818,8 @@ class Supervisor(
         .replace(Regex("""\b(can you |could you |please |)(look (it |that |this )?up|search (the web|online|the internet)( for)?|search for|google|check online)( for)?\b""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""\b(on the (web|internet)|online)\b""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""\s+"""), " ").trim().trim('.', '?', '!', ',', ' ')
+    private val MUTE_SELF = Regex("""\b(mute|unmute|quiet|shut up|silence|hush|stop listening|don'?t listen|stop hearing|go to sleep|leave me alone|be still)\b""", RegexOption.IGNORE_CASE)
+    private val MEDIA_WORD = Regex("""\b(pause|stop|resume|unpause|play)\b""", RegexOption.IGNORE_CASE)
     private val SETTINGS_WORDS = Regex("""\b(settings?|preferences|options|config(uration)?|setup)\b""", RegexOption.IGNORE_CASE)
     /** "close yourself", "quit Javy", "Jav, shut down", "Jav, quit." */
     private val QUIT_SELF = Regex(
