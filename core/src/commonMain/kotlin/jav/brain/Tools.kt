@@ -60,6 +60,7 @@ object ActionHints {
         "launch.open" to "path",
         "launch.list" to "query?",
         "clipboard.get" to "", "clipboard.set" to "text",
+        "clipboard.share" to "from?: whose clipboard (default: the device the owner is on) -> copied to every other device, text or image. For: upload / share / send my clipboard to all my devices",
         "media.key" to "key: play|pause|play_pause|next|previous|stop",
         "media.info" to "-> what's playing: app, title, artist, playing/paused",
         "media.volume" to "one of: level 0-100 | change ±% (a bit = 10) | mute true|false|toggle",

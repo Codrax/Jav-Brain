@@ -618,3 +618,67 @@ class NoModelAndOffloadTest {
         assertEquals("offloaded to Jav on codrut-desktop", l.name)
     }
 }
+
+class SearchGuardTest {
+    @Test fun lookUpWithAGoogleTabBecomesASearch() = runBlocking {
+        val asked = mutableListOf<String>()
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("p", "Phone", "android", true, listOf("browser"), listOf("browser.open")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome { asked += action; return ActionOutcome("", action, true) }
+        }
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed":true,"say":"They're friendly cats.","actions":[],"then":"listen"}"""
+            else """{"addressed":true,"say":"Searching.","actions":[{"device":"Phone","action":"browser.open","args":{"url":"https://www.google.com/search?q=American+Shorthair%20cat"}}],"then":"continue"}"""
+        }
+        val b = Supervisor(BrainConfig(searchEngine = "off"), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, { System.currentTimeMillis() }, { "now" })
+        assertEquals("American Shorthair cat", b.searchLinkQuery("https://www.google.com/search?q=American+Shorthair%20cat&hl=en"))
+        assertEquals(null, b.searchLinkQuery("https://en.wikipedia.org/wiki/Cat"))
+        Unit
+    }
+}
+
+class BargeInTest {
+    @Test fun ownerTalkingStopsTheVoiceButJavsOwnEchoDoesNot() = runBlocking {
+        val out = mutableListOf<String>()
+        val llm = FakeLlm { """{"addressed":true,"say":"The Eiffel Tower is three hundred and thirty metres tall and it opened in eighteen eighty nine.","actions":[],"then":"listen"}""" }
+        val b = Supervisor(BrainConfig(), llm, { null }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) { synchronized(out) { out += d.type } } }, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.input("how tall is the Eiffel Tower")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        // Jav's own voice coming back through the mic: not a barge-in.
+        b.onEvent(BrainEvent("live", "s", text = "the Eiffel Tower is three hundred metres tall"))
+        delay(100)
+        assertTrue("stop" !in synchronized(out) { out.toList() })
+        // The owner talking over it.
+        b.onEvent(BrainEvent("live", "s", text = "okay stop, play some music instead"))
+        withTimeout(2_000) { while ("stop" !in synchronized(out) { out.toList() }) delay(10) }
+    }
+}
+
+class ClipboardShareTest {
+    @Test fun clipboardGoesFromThePcToEveryOtherDevice() = runBlocking {
+        val sets = mutableListOf<Pair<String, JsonObject>>()
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(
+                DeviceInfo("pc", "codrut-desktop", "linux", true, listOf("clipboard"), listOf("clipboard.get", "clipboard.set")),
+                DeviceInfo("ph", "S23", "android", true, listOf("clipboard"), listOf("clipboard.set")),
+                DeviceInfo("lap", "laptop", "linux", false, listOf("clipboard"), listOf("clipboard.set")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome =
+                if (action == "clipboard.get") ActionOutcome("", action, true, buildJsonObject { put("image", JsonPrimitive("iVBOR")); put("mime", JsonPrimitive("image/png")) })
+                else { synchronized(sets) { sets += uuid to args }; ActionOutcome("", action, true) }
+        }
+        val llm = FakeLlm { p ->
+            if (p.messages.last().content.startsWith("Results:")) """{"addressed":true,"say":"Copied it to your phone.","actions":[],"then":"listen"}"""
+            else """{"addressed":true,"say":"Sharing your clipboard.","actions":[{"device":"this Jav","action":"clipboard.share","args":{}}],"then":"continue"}"""
+        }
+        val b = Supervisor(BrainConfig(deviceId = "codrut-desktop"), llm, { gw }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.input("upload my clipboard to all my devices")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        assertEquals(listOf("ph"), sets.map { it.first })   // not the source, not the offline laptop
+        assertEquals("iVBOR", (sets[0].second["image"] as JsonPrimitive).content)
+    }
+}

@@ -173,7 +173,21 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   and reloads it on the next request; the VPU has the same (`IdleSpeechToText`). Javy: Settings → Free memory when idle.
 - Never rebuild `:app-desktop:jar` / jvmJar / buildNative while the owner's PC Javy runs: it loads
   `core/build/libs/core-jvm.jar` and `app-desktop/build/native/libjavllama.so` from here (a rebuild broke it once).
-  Build into a scratch folder instead; `:core:compileKotlinJvm`, `:core:jvmTest` and Android builds are fine.
+  Build into a scratch folder instead. `:core:compileKotlinJvm` and Android builds are fine; `:core:jvmTest` is NOT
+  (it rewrote core-jvm.jar under a running Javy on 2026-12-26), nor is Jav-DCM's `:core:jvmTest` (Javy loads its jar too).
+- **No model / Proxy Offload** (owner): `model.kind` "none" → Jav says "No model selected…" once per conversation, loads
+  nothing. "offload" + `offloadTo` (a Jav's proxy uuid) → `OffloadLlm`: each model call goes to that Jav's `ai.complete`
+  (system, messages, grammar) through the proxy; hearing, actions and the voice stay local. Javy: Models → No model;
+  Settings → Proxy Offload (after Proxy). The other Jav's prompt cache is evicted by offloaded prompts.
+- **Files** (owner: "save the pictures in my Downloads", "create a text file" failed): `filesystem.create {path, text}` and
+  `filesystem.download {url, to}` are visible (inside home, never overwrite). `url: pictures | picture:N` saves the last
+  search's pictures (the model never sees the links). Guards: "look up …" without web.search becomes one (unless contacts /
+  files / apps / browser are named: the 2B opened Google, or searched the contacts); "save the pictures" always means
+  the search's pictures (the 2B saved Google's page, or made up a link).
+- `clipboard.share {from?}` on "this Jav": the clipboard (text or image) of the device the owner is on → every other online
+  device's clipboard.set. Android can't read images (Shizuku's command is text only).
+- **Barge-in** (owner: stop the voice when I talk): a wake word while Jav speaks (unless its sentence has its name), or live
+  words that share < 30 % of their words with what Jav is saying, send `stop`.
 
 ## Next
 - Output module (port 7750?): Jav's own voice, done the owner's way. It should POST `/output/spoke` for echo suppression.

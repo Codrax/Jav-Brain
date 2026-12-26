@@ -88,7 +88,7 @@ class Supervisor(
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
         listOf("conversation") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web") else emptyList()),
-        listOf("conversation.reset", "devices.capabilities") + (if (webOn) listOf("web.search", "web.read") else emptyList()) +
+        listOf("conversation.reset", "devices.capabilities", "clipboard.share") + (if (webOn) listOf("web.search", "web.read") else emptyList()) +
             (if (llm.canSee) listOf("screen.look") else emptyList()) + appActions.keys)
     private val webOn get() = config.searchEngine != "off"
     private val web = WebSearch { config }
@@ -209,7 +209,10 @@ class Supervisor(
 
     fun onEvent(e: BrainEvent) {
         when (e.type) {
-            "live" -> if (!isEcho(e.audioStart, e.audioEnd) && e.sessionId !in quiet) _live.value = e
+            "live" -> {
+                if (e.sessionId !in quiet) bargeIn(e.text)
+                if (!isEcho(e.audioStart, e.audioEnd) && e.sessionId !in quiet) _live.value = e
+            }
             "session" -> onSession(e)
             "transcript" -> onTranscript(e)
         }
@@ -223,6 +226,8 @@ class Supervisor(
     private fun onSession(e: BrainEvent) {
         when (e.event) {
             "wake" -> {
+                // The wake word while Jav talks: the owner talks over it (unless Jav said its own name).
+                if (talkingNow() && !OWN_NAME.containsMatchIn(nowSaying)) stopTalking("wake word")
                 if (clock() - lastActivity > config.conversationGapMs && !memory.isEmpty()) {
                     memory.clear(); log(LogLevel.DEBUG, "new conversation")
                 }
@@ -298,8 +303,31 @@ class Supervisor(
         inbox.trySend(Utterance(e.sessionId, text, "transcript", e.audioStart, e.audioEnd, e.deviceId).also { it.final.complete(null) })
     }
 
+    // ---- barge-in (owner: when I start talking it should stop the voice output)
+    @Volatile private var nowSaying = ""
+    @Volatile private var sayingUntil = 0L
+    private fun talkingNow() = clock() < sayingUntil
+
+    /** Live words while Jav speaks that aren't what it's saying (Jav's own voice comes back through the mic): the owner. */
+    private fun bargeIn(live: String?) {
+        if (!talkingNow() || live.isNullOrBlank()) return
+        fun words(t: String) = t.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }
+        val heard = words(live)
+        if (heard.size < 2) return
+        val said = words(nowSaying).toSet()
+        val share = heard.count { it in said }.toDouble() / heard.size
+        if (share < 0.3) stopTalking("owner talking: \"$live\"")
+    }
+
+    private fun stopTalking(why: String) {
+        sayingUntil = 0
+        log(LogLevel.INFO, "stopped speaking ($why)")
+        scope.launch { output.emit(OutputDirective(0, sessionId, type = "stop", interrupt = true, createdAt = clock())) }
+    }
+
     /** Called by the output when Jav spoke from [start] to [end]: audio overlapping that is its own voice. */
     fun onSpoke(start: Long, end: Long) {
+        if (lastSpokeAt <= start) sayingUntil = minOf(sayingUntil, end + 500)   // nothing newer queued: it's over
         synchronized(speaking) { speaking.addLast(longArrayOf(start, end)); while (speaking.size > 20) speaking.removeFirst() }
     }
 
@@ -375,6 +403,7 @@ class Supervisor(
             _state.value = "idle"
             return
         }
+        heardOnNow = u.deviceId
         var d: Decision = guard(first, heard = text, heardOn = u.deviceId)
         lastActivity = clock()
         if (!d.addressed) {
@@ -595,6 +624,7 @@ class Supervisor(
                 } catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
             }
             if (a.action == "screen.look") return look(a.args)
+            if (a.action == "clipboard.share") return shareClipboard(a.args)
             if (a.action == "devices.capabilities") return ActionOutcome(self.name, a.action, true, buildJsonObject {
                 put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
             })
@@ -615,6 +645,47 @@ class Supervisor(
         }.copy(device = dev.name)
         log(if (r.ok) LogLevel.INFO else LogLevel.WARN, "${dev.name}: ${a.action}(${a.args}) → ${if (r.ok) "ok" else r.error}")
         return r
+    }
+
+    /** The device the owner is talking on in this turn (VA's deviceId; "" = this brain's own). */
+    @Volatile private var heardOnNow = ""
+
+    /**
+     * clipboard.share {from?} (owner: "upload my clipboard to all my devices"): reads the clipboard of [from] (default:
+     * the device the owner is talking on) and sets it on every other online device. Text or an image.
+     */
+    private suspend fun shareClipboard(args: JsonObject): ActionOutcome {
+        val g = gateway() ?: return ActionOutcome(self.name, "clipboard.share", false, error = "no proxy configured")
+        refreshDevices(force = true)
+        val devs = _devices.value.filter { it.connected }
+        val named = (args["from"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val here = heardOnNow.ifBlank { config.deviceId }
+        val src = devs.firstOrNull { named.isNotEmpty() && it.name.equals(named, true) }
+            ?: devs.firstOrNull { it.name.equals(here, true) || it.model.equals(here, true) }
+            ?: devs.firstOrNull { "clipboard.get" in it.actions && it.kind == "computer" }
+            ?: return ActionOutcome(self.name, "clipboard.share", false, error = "no device to read the clipboard from")
+        val got = runCatching { g.control(src.uuid, "clipboard.get", JsonObject(emptyMap())) }.getOrElse { return ActionOutcome(src.name, "clipboard.share", false, error = it.message) }
+        if (!got.ok) return ActionOutcome(src.name, "clipboard.share", false, error = "${src.name}: ${got.error}")
+        val data = got.data ?: JsonObject(emptyMap())
+        val image = data["image"] as? kotlinx.serialization.json.JsonPrimitive
+        val text = (data["text"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        if (image == null && text.isNullOrEmpty()) return ActionOutcome(src.name, "clipboard.share", false, error = "the clipboard on ${src.name} is empty")
+        val set = buildJsonObject {
+            if (image != null) { put("image", image); data["mime"]?.let { put("mime", it) } } else put("text", kotlinx.serialization.json.JsonPrimitive(text!!))
+        }
+        val targets = devs.filter { it.uuid != src.uuid && "clipboard.set" in it.actions }
+        if (targets.isEmpty()) return ActionOutcome(src.name, "clipboard.share", false, error = "no other device with a clipboard is online")
+        val results = kotlinx.coroutines.coroutineScope {
+            targets.map { t -> async { t to runCatching { g.control(t.uuid, "clipboard.set", set) }.getOrElse { ActionOutcome(t.name, "clipboard.set", false, error = it.message) } } }.awaitAll()
+        }
+        val ok = results.filter { it.second.ok }.map { it.first.name }
+        val bad = results.filter { !it.second.ok }.map { "${it.first.name} (${it.second.error})" }
+        log(if (bad.isEmpty()) LogLevel.INFO else LogLevel.WARN, "clipboard of ${src.name} → ${ok.joinToString()}${if (bad.isEmpty()) "" else "; failed: " + bad.joinToString()}")
+        if (ok.isEmpty()) return ActionOutcome(src.name, "clipboard.share", false, error = "couldn't set it on " + bad.joinToString())
+        return ActionOutcome(self.name, "clipboard.share", true, buildJsonObject {
+            put("copied", kotlinx.serialization.json.JsonPrimitive((if (image != null) "an image" else "text") + " from ${src.name} to " + ok.joinToString()))
+            if (bad.isNotEmpty()) put("failed", kotlinx.serialization.json.JsonPrimitive(bad.joinToString()))
+        })
     }
 
     @Volatile private var noModelSaid: String? = null
@@ -666,6 +737,9 @@ class Supervisor(
     private suspend fun say(sessionId: String?, text0: String, kind: String = "answer") {
         val text = ownerNotMe(text0)
         lastSpokeAt = clock()
+        // Until the output reports the end (onSpoke): roughly how long this takes to say, ~2.6 words a second.
+        nowSaying = if (talkingNow()) "$nowSaying $text" else text
+        sayingUntil = maxOf(sayingUntil, clock()) + 1_500 + text.split(' ').size * 400L
         val d = OutputDirective(nextOutputId++, sessionId, "say", kind, text.trim(), interrupt = false, createdAt = clock())
         _outputs.update { (listOf(d) + it).take(100) }
         log(LogLevel.INFO, (if (kind == "update") "UPDATE" else "SAY") + " \"${d.text}\"")
@@ -804,6 +878,27 @@ class Supervisor(
             else d.copy(actions = kept, then = if (kept.isEmpty() && d.then == "continue") "listen" else d.then,
                 say = if (kept.isEmpty()) "Okay." else d.say)
         }
+        // "Look up X" is a web search, not a browser tab on a search site (the phone's 2B opened Google), unless the
+        // owner asked for the browser.
+        if (heard != null && webOn && SEARCH_ASK.containsMatchIn(heard) && !BROWSER_WORD.containsMatchIn(heard)) {
+            val swapped = d.actions.map { a ->
+                val q = if (a.action == "browser.open") searchLinkQuery((a.args["url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()) else null
+                if (q == null) a else PlannedAction(self.name, "web.search", buildJsonObject { put("query", kotlinx.serialization.json.JsonPrimitive(q)) })
+                    .also { log(LogLevel.WARN, "browser.open on a search site → web.search \"$q\"") }
+            }
+            if (swapped != d.actions) d = d.copy(actions = swapped)
+        }
+        // "Save those pictures": the last search's pictures, not whatever link the model copied (it saved Google's page).
+        // With no search yet, savePictures says so (the 2B made up an unsplash link).
+        if (heard != null && PICTURE_WORD.containsMatchIn(heard)) {
+            val fixed = d.actions.map { a ->
+                val url = (a.args["url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                if (a.action == "filesystem.download" && url.startsWith("http") && lastPictures.none { it.full == url || it.thumb == url })
+                    a.copy(args = JsonObject(a.args + ("url" to kotlinx.serialization.json.JsonPrimitive("pictures")))).also { log(LogLevel.WARN, "download of $url → the search's pictures") }
+                else a
+            }
+            if (fixed != d.actions) d = d.copy(actions = fixed)
+        }
         // Deleting long-term knowledge needs the owner's explicit words: "forget/remove/delete" and something from
         // that fact. "Clear your memory of this chat" made a 2B delete "The owner's cat is called Star."
         if (heard != null && d.actions.any { it.action == "knowledge.forget" }) {
@@ -829,7 +924,10 @@ class Supervisor(
             if (!d.say.contains(me, true)) { log(LogLevel.WARN, "asked its own name, said \"${d.say}\": fixed"); d = d.copy(say = "I'm $me.") }
         }
         // "Look it up / search the web / google it": the 2B and 4B answered from memory anyway. Search for them.
-        if (heard != null && webOn && d.addressed && !afterResults && d.actions.isEmpty() && SEARCH_ASK.containsMatchIn(heard)) {
+        // ...and the same when it picked something else (the phone's 2B searched the contacts for "look up the American
+        // Shorthair cat"), unless the owner named contacts, messages, files, apps or the browser.
+        if (heard != null && webOn && d.addressed && !afterResults && d.actions.none { it.action == "web.search" } &&
+            SEARCH_ASK.containsMatchIn(heard) && !NOT_WEB.containsMatchIn(heard)) {
             val q = searchQuery(heard)
             if (q.isNotBlank()) {
                 log(LogLevel.WARN, "asked to look it up, answered without searching: searching \"$q\"")
@@ -887,12 +985,33 @@ class Supervisor(
     private val COMMAND = Regex("""\b(call|dial|ring|phone|text|message|send|tell|play|pause|resume|stop|skip|next|previous|open|launch|start|close|quit|exit|kill|shut|turn|switch|set|mute|unmute|lock|unlock|volume|louder|quieter|remind|remember|forget|search|find|show|take|install|uninstall|restart|reboot|copy|type|press|hook|connect)\b""", RegexOption.IGNORE_CASE)
     private val YOUR_NAME = Regex("""\b(what'?s|what is|tell me) your name\b|\bwho are you\b|\bwhat are you called\b""", RegexOption.IGNORE_CASE)
     private val MY_NAME = Regex("""\b(my name is|my name's|i'?m called|i am called)\s+([\p{Lu}][\p{L}'-]*(?:\s+[\p{Lu}][\p{L}'-]*)?)""", RegexOption.IGNORE_CASE)
+    private val OWN_NAME = Regex("""\b(jav|javy|jarvis|jane|janet|janette|jeanette|you ?device|you ?dev+y)\b""", RegexOption.IGNORE_CASE)
     private val NAMES = setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "youdevy", "devvy", "hey", "yo")
     private val AGAIN = Regex("""\b(again|one more time|once more|another one|redo|repeat( that| it)?|same thing|do it)\b""", RegexOption.IGNORE_CASE)
     private val FORGET = Regex("""\b(forget|remove|delete|erase)\b""", RegexOption.IGNORE_CASE)
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
     private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
+    private val BROWSER_WORD = Regex("""\b(browser|open|show me|tab|chrome|firefox)\b""", RegexOption.IGNORE_CASE)
+    private val NOT_WEB = Regex("""\b(contacts?|numbers?|messages?|texts?|sms|files?|folders?|apps?|settings|browser|chrome|firefox|tab)\b""", RegexOption.IGNORE_CASE)
+    private val PICTURE_WORD = Regex("""\b(pictures?|images?|photos?|pics?)\b""", RegexOption.IGNORE_CASE)
+
+    /** The query of a search-site link (Google, Bing, DuckDuckGo, Yahoo…), or null. */
+    internal fun searchLinkQuery(url: String): String? {
+        val m = Regex("""^https?://(www\.)?(google\.[a-z.]+/search|bing\.com/search|duckduckgo\.com/|html\.duckduckgo\.com/html|search\.yahoo\.com/search|search\.brave\.com/search)[^?]*\?(.*)$""", RegexOption.IGNORE_CASE).find(url) ?: return null
+        val q = m.groupValues[3].split('&').firstOrNull { it.startsWith("q=") || it.startsWith("p=") }?.substringAfter('=') ?: return null
+        val bytes = mutableListOf<Byte>(); var i = 0
+        while (i < q.length) {
+            val c = q[i]
+            when {
+                c == '+' -> { bytes += ' '.code.toByte(); i++ }
+                c == '%' && i + 2 < q.length + 0 && q.substring(i + 1, minOf(i + 3, q.length)).toIntOrNull(16) != null && i + 2 < q.length -> { bytes += q.substring(i + 1, i + 3).toInt(16).toByte(); i += 3 }
+                else -> { bytes += c.toString().encodeToByteArray().toList(); i++ }
+            }
+        }
+        return bytes.toByteArray().decodeToString().trim().takeIf { it.isNotEmpty() }
+    }
+
     private val SEARCH_ASK = Regex("""\b(look (it |that |this )?up|search (the web|online|the internet|for)|google|check online|on the (web|internet))\b""", RegexOption.IGNORE_CASE)
     /** "Jav, look up how tall the Eiffel Tower is." → "how tall the Eiffel Tower is" */
     private fun searchQuery(heard: String): String = heard
