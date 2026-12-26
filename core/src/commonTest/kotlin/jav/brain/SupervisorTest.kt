@@ -265,11 +265,11 @@ class StepLoopTest {
     @Test fun thinksActsReadsAndUpdates() = runBlocking {
         val gw = object : DeviceGateway {
             val calls = mutableListOf<String>()
-            override suspend fun devices() = listOf(DeviceInfo("p", "Phone", "android", true, listOf("android-contacts", "android-call"),
-                listOf("android-contacts.search", "android-call.dial")))
+            override suspend fun devices() = listOf(DeviceInfo("p", "Phone", "android", true, listOf("contacts", "android-call"),
+                listOf("contacts.viewcontacts", "android-call.dial")))
             override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
                 calls += "$action $args"
-                return if (action == "android-contacts.search") ActionOutcome("", action, true, BrainJson.parseToJsonElement(
+                return if (action == "contacts.viewcontacts") ActionOutcome("", action, true, BrainJson.parseToJsonElement(
                     """{"contacts":[{"name":"Alex Pop","number":"0723 111 222"}]}""") as JsonObject)
                 else ActionOutcome("", action, true, BrainJson.parseToJsonElement("""{"calling":"Alex Pop"}""") as JsonObject)
             }
@@ -279,7 +279,7 @@ class StepLoopTest {
             when {
                 last.contains("calling") -> """{"addressed":true,"reasoning":"The call started.","intent":"call Alex","possible":true,"then":"listen","say":"Calling Alex now.","actions":[]}"""
                 last.startsWith("Results:") -> """{"addressed":true,"reasoning":"Found Alex Pop, 0723 111 222.","intent":"call Alex","possible":true,"then":"continue","say":"Found him: Alex Pop.","actions":[{"device":"Phone","action":"android-call.dial","args":{"to":"0723 111 222"}}]}"""
-                else -> """{"addressed":true,"reasoning":"Need Alex's number first.","intent":"call Alex","possible":true,"then":"continue","say":"Checking your contacts for Alex.","actions":[{"device":"Phone","action":"android-contacts.search","args":{"query":"Alex"}}]}"""
+                else -> """{"addressed":true,"reasoning":"Need Alex's number first.","intent":"call Alex","possible":true,"then":"continue","say":"Checking your contacts for Alex.","actions":[{"device":"Phone","action":"contacts.viewcontacts","args":{"query":"Alex"}}]}"""
             }
         }
         val out = mutableListOf<OutputDirective>()
@@ -290,7 +290,7 @@ class StepLoopTest {
         withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
         assertEquals(listOf("Checking your contacts for Alex." to "update", "Found him: Alex Pop." to "update", "Calling Alex now." to "answer"),
             out.map { it.text to it.kind })
-        assertEquals(listOf("android-contacts.search", "android-call.dial"), gw.calls.map { it.substringBefore(' ') })
+        assertEquals(listOf("contacts.viewcontacts", "android-call.dial"), gw.calls.map { it.substringBefore(' ') })
         assertEquals(3, b.turns.value.first().steps.size)
     }
 

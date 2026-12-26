@@ -505,6 +505,35 @@ class WorkflowsTest {
         assertEquals("done", b.jobs.value.single().state)
     }
 
+    // Owner: "for both Matrix chat and email it should always confirm before sending on the client side"; a contact's
+    // name becomes their email address.
+    @Test fun emailToAContactIsConfirmedFirst() = runBlocking {
+        for (allow in listOf(false, true)) {
+            val gw = object : DeviceGateway {
+                val calls = mutableListOf<String>()
+                override suspend fun devices() = listOf(
+                    DeviceInfo("ph", "Phone", "android", true, listOf("contacts"), listOf("contacts.viewcontacts")),
+                    DeviceInfo("em", "Email", "email", true, listOf("email"), listOf("email.send")))
+                override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+                    calls += "$action ${args["to"]}"
+                    return if (action == "contacts.viewcontacts") ActionOutcome("Phone", action, true,
+                        BrainJson.parseToJsonElement("""{"contacts":[{"name":"Ana Pop","emails":["ana@example.org"]}]}""") as JsonObject)
+                    else ActionOutcome("Email", action, true)
+                }
+            }
+            var n = 0
+            val llm = FakeLlm { if (n++ == 0) """{"addressed": true, "then": "listen", "say": "Sending it.", "actions": [{"device": "Email", "action": "email.send", "args": {"to": "Ana", "subject": "Hi", "text": "See you at 5.", "from": ""}}]}"""
+                else """{"addressed": true, "then": "listen", "say": "Done.", "actions": []}""" }
+            val b = brain(gw, llm)
+            var asked = ""
+            b.confirmSend = { _, text -> asked = text; allow }
+            b.start(); b.input("Jav, email Ana that I'll see her at 5")
+            withTimeout(10_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+            assertTrue("ana@example.org" in asked && "See you at 5." in asked, asked)
+            assertEquals(allow, gw.calls.any { it.startsWith("email.send") && "ana@example.org" in it }, gw.calls.toString())
+        }
+    }
+
     // Owner: "it keeps using browser.open instead of its own headless browser".
     @Test fun readingAPageIsWebReadNotTheBrowser() = runBlocking {
         val gw = object : DeviceGateway {

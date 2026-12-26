@@ -101,6 +101,12 @@ class Supervisor(
     private val online = Online({ config }, clock)
     /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings); they get the action's args. */
     @Volatile var appActions: Map<String, suspend (JsonObject) -> Unit> = emptyMap()
+    /**
+     * Sending for the owner is confirmed on their screen first (owner: "for both Matrix chat and email it should always
+     * confirm before sending on the client side"): email.send / email.reply / message.send wait here for Send / Don't send
+     * ([action], the whole draft as text). Null = this host has no screen to ask on: nothing is sent.
+     */
+    @Volatile var confirmSend: (suspend (action: String, text: String) -> Boolean)? = null
     @Volatile private var resetAfterTurn = false
     /** The proxy's devices plus this brain's own actions. */
     private fun allDevices() = listOf(self) + _devices.value
@@ -854,6 +860,63 @@ class Supervisor(
     }
 
     /** Everything each online device can do, the actions the model may not call included (owner: "a very exposed get capabilities"). */
+    /** Fills in what a send needs (a contact's email address, the chat) and asks the owner. (fixed action, or why not). */
+    private suspend fun prepareSend(a: PlannedAction): Pair<PlannedAction, ActionOutcome?> {
+        fun s(k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        fun no(e: String) = a to ActionOutcome(a.device, a.action, false, error = e)
+        if (s("text").isEmpty()) return no("what should it say?")
+        var args = a.args
+        if (a.action == "message.send" && s("chat").isEmpty()) return no("which chat? ask the owner")
+        if (a.action == "email.send") {
+            val to = s("to")
+            if (to.isEmpty()) return no("to whom? ask the owner")
+            // "Email Ana": her address from the contacts (owner: "it fetches the email from that contact").
+            if ('@' !in to) {
+                val found = contactEmails(to)
+                when {
+                    found == null -> return no("\"$to\" isn't an email address and no contacts are reachable to look it up")
+                    found.isEmpty() -> return no("no contact called \"$to\" has an email address")
+                    found.map { it.first }.distinct().size > 1 -> return no("several contacts match \"$to\": ${found.map { it.first }.distinct().take(6).joinToString()}. Which one?")
+                    else -> args = JsonObject(args + ("to" to kotlinx.serialization.json.JsonPrimitive(found.first().second)))
+                }
+            }
+        }
+        val fixed = a.copy(args = args)
+        val ask = confirmSend ?: return no("sending needs the owner's OK on a screen, and this Jav has none")
+        fun f(k: String) = (fixed.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val text = when (a.action) {
+            "email.send" -> "Send this email to ${f("to")}?" + (f("from").takeIf { it.isNotEmpty() }?.let { "\nFrom: $it" } ?: "") +
+                "\nSubject: ${f("subject").ifEmpty { "(none)" }}\n\n${f("text")}"
+            "email.reply" -> "Send this reply" + (if (f("all") == "true") " to everyone" else "") + " (to \"${f("email")}\")?\n\n${f("text")}"
+            else -> "Send this message to ${f("chat")}" + (f("account").takeIf { it.isNotEmpty() }?.let { " (from $it)" } ?: "") + "?\n\n${f("text")}"
+        }
+        log(LogLevel.INFO, "${a.action}: asking the owner")
+        val ok = try { ask(a.action, text) } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
+        if (!ok) return a to ActionOutcome(a.device, a.action, false, error = "the owner didn't confirm it: not sent")
+        return fixed.copy(args = JsonObject(fixed.args + (CONFIRMED to kotlinx.serialization.json.JsonPrimitive(true)))) to null
+    }
+
+    private suspend fun sendConfirmed(a: PlannedAction): ActionOutcome = act(a)
+
+    /** (name, email) of the contacts matching [who] on every device that has contacts; null = none reachable. */
+    private suspend fun contactEmails(who: String): List<Pair<String, String>>? {
+        refreshDevices(force = false)
+        val devs = _devices.value.filter { it.connected && "contacts.viewcontacts" in it.actions }
+        if (devs.isEmpty()) return null
+        val out = mutableListOf<Pair<String, String>>()
+        for (d in devs) {
+            val r = runCatching { gateway()?.control(d.uuid, "contacts.viewcontacts", buildJsonObject { put("search", kotlinx.serialization.json.JsonPrimitive(who)) }) }.getOrNull()
+            (r?.data?.get("contacts") as? kotlinx.serialization.json.JsonArray)?.forEach { c ->
+                val o = c as? JsonObject ?: return@forEach
+                val name = (o["name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                (o["emails"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull()?.let { e -> out += name to (e as kotlinx.serialization.json.JsonPrimitive).content }
+            }
+        }
+        // An exact name beats people who only share a word.
+        val exact = out.filter { it.first.equals(who, true) || it.first.split(' ').any { p -> p.equals(who, true) } }
+        return exact.ifEmpty { out }
+    }
+
     private fun capabilityList(): String = allDevices().filter { it.connected || it.uuid == SELF }.joinToString("\n") { d ->
         val (yours, ownerOnly) = d.actions.partition { it !in ActionHints.hidden }
         "${d.name}: " + yours.joinToString("; ") { a -> ActionHints.args[a]?.takeIf { it.isNotBlank() }?.let { "$a ($it)" } ?: a } +
@@ -899,6 +962,7 @@ class Supervisor(
                 return act(a.copy(args = JsonObject(a.args - "path" + ("text" to kotlinx.serialization.json.JsonPrimitive(text)))))
             }
         }
+        if (a.action in SEND_ACTIONS && CONFIRMED !in a.args) prepareSend(a).let { (fixed, refused) -> if (refused != null) return refused; if (fixed != a) return sendConfirmed(fixed) }
         if (a.device.equals(self.name, true) || a.device == SELF) {
             appActions[a.action]?.let { run ->
                 log(LogLevel.INFO, "this Jav: ${a.action}")
@@ -1711,12 +1775,13 @@ class Supervisor(
                 say = if (kept.isEmpty()) "I'd need you to ask me to run a command for that." else d.say)
         }
         // Done / not done is completetask (owner: "it kept trying to use edittask"): an edittask on those words becomes one.
-        if (heard != null && DONE_WORDS.containsMatchIn(heard) && d.actions.any { it.action == "android.edittask" }) {
+        if (heard != null && DONE_WORDS.containsMatchIn(heard) && d.actions.any { it.action == "android.edittask" || it.action == "tasks.edittask" }) {
             val undo = UNDONE_WORDS.containsMatchIn(heard)
             d = d.copy(actions = d.actions.map { pa ->
-                if (pa.action != "android.edittask") pa else {
-                    log(LogLevel.WARN, "android.edittask on \"$heard\" → android.completetask")
-                    pa.copy(action = "android.completetask", args = buildJsonObject {
+                if (pa.action != "android.edittask" && pa.action != "tasks.edittask") pa else {
+                    val cap = pa.action.substringBefore('.')
+                    log(LogLevel.WARN, "${pa.action} on \"$heard\" → $cap.completetask")
+                    pa.copy(action = "$cap.completetask", args = buildJsonObject {
                         put("task", pa.args["task"] ?: kotlinx.serialization.json.JsonPrimitive(""))
                         put("done", kotlinx.serialization.json.JsonPrimitive((!undo).toString()))
                         pa.args["list"]?.let { put("list", it) }
@@ -1735,7 +1800,9 @@ class Supervisor(
             Triple("process.kill", END_WORDS, "to end a program"),
             Triple("filesystem.delete", DELETE_WORDS, "to delete something"),
             Triple("android.deletetask", DELETE_WORDS, "to delete a task"),
-            Triple("calendar.delete", DELETE_WORDS, "to delete an event"),
+            Triple("calendar.deleteevent", DELETE_WORDS, "to delete an event"),
+            Triple("tasks.deletetask", DELETE_WORDS, "to delete a task"),
+            Triple("contacts.deletecontact", DELETE_WORDS, "to delete a contact"),
             Triple("filesystem.write", WRITE_WORDS, "to change or overwrite a file"),
         )) if (heard != null && d.actions.any { it.action == action } && !words.containsMatchIn(heard)) {
             log(LogLevel.WARN, "blocked $action: \"$heard\" doesn't ask $why")
@@ -1908,6 +1975,9 @@ class Supervisor(
     private val CONVERSATION = Regex("""\b(chat|conversation|context|talk|start over|reset)\b""", RegexOption.IGNORE_CASE)
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
     private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
+    private val SEND_ACTIONS = setOf("email.send", "email.reply", "message.send")
+    /** Set on a send the owner allowed; the brain strips it from what the model sees, the module ignores it. */
+    private val CONFIRMED = "_confirmed"
     private val BROWSER_WORD = Regex("""\b(browser|open|show me|tab|chrome|firefox|waterfox|visit|go to|navigate to|take me to|bring up|pull up)\b""", RegexOption.IGNORE_CASE)
     private val NOT_WEB = Regex("""\b(contacts?|numbers?|messages?|texts?|sms|files?|folders?|apps?|settings|browser|chrome|firefox|tab)\b""", RegexOption.IGNORE_CASE)
     private val PICTURE_WORD = Regex("""\b(pictures?|images?|photos?|pics?)\b""", RegexOption.IGNORE_CASE)

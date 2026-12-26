@@ -96,10 +96,10 @@ object PromptBuilder {
                 "Checking your phone.", """{"device": "$phone", "action": "info.get", "args": {}}""", then = "continue"))
             appendLine("""Results: $phone info.get: battery: 81, charging: false → ${yes("The result says 81% and not charging.", "phone battery", "Your phone is at 81 percent.", replies = "\"Thanks\"")}""")
         }
-        usable.firstOrNull { "android-contacts.search" in it.actions }?.let { ph ->
+        usable.firstOrNull { "contacts.viewcontacts" in it.actions }?.let { ph ->
             ex("Jav, what's Ana's number?", yes("Wants Ana's number: search the contacts on ${ph.name} first.", "Ana's number", "Let me check your contacts.",
-                """{"device": "${ph.name}", "action": "android-contacts.search", "args": {"query": "Ana"}}""", then = "continue"))
-            appendLine("""Results: ${ph.name} android-contacts.search: contacts: [{name: Ana Pop, number: 0723 111 222}] → ${yes("One match: Ana Pop, 0723 111 222.", "Ana's number", "Ana Pop's number is 0723 111 222.", replies = "\"Call her\", \"Text her\"")}""")
+                """{"device": "${ph.name}", "action": "contacts.viewcontacts", "args": {"search": "Ana", "list": ""}}""", then = "continue"))
+            appendLine("""Results: ${ph.name} contacts.viewcontacts: contacts: [{name: Ana Pop, phones: [0723 111 222 (mobile)]}] → ${yes("One match: Ana Pop, 0723 111 222.", "Ana's number", "Ana Pop's number is 0723 111 222.", replies = "\"Call her\", \"Text her\"")}""")
         }
         if (any != null) ex("skip this song on the ${if (any == pc) "PC" else "phone"}, Jav", yes("Wants the next song on $any. media.key next there.", "next song", "",
             """{"device": "$any", "action": "media.key", "args": {"key": "next"}}"""))
