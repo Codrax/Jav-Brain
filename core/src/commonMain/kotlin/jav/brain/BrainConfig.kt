@@ -91,6 +91,8 @@ data class BrainConfig(
     /** Away this long (no mouse, keyboard or touch on this device) and then back = "the owner returned": the workflows set
      *  to run on return run, and Jav offers a recap of what came in (owner). */
     val awayMinutes: Int = 30,
+    /** Back after [awayMinutes] with notifications waiting: a recap (owner: PC = said, phone = a summary notification). */
+    val recapOnReturn: Boolean = true,
     /**
      * Talking while Jav works (thinks, acts or speaks): "keyword" = only after the wake word (owner's default),
      * "anytime" = any words stop the voice and join the request, "add" = words go to the running request as more

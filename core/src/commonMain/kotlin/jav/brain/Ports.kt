@@ -25,7 +25,14 @@ data class WakeVerdict(val lead: Boolean, val winnerName: String, val claims: In
 interface BrainNetwork {
     /** Heard the wake word with this confidence: answer, or stay quiet? Null if the proxy can't be asked. */
     suspend fun claim(score: Double): WakeVerdict?
+    /** The proxy's notification bucket (what the email / Matrix modules pushed), oldest first. Null = can't be read. */
+    suspend fun notifications(): List<ProxyNote>? = null
+    /** Clears the bucket up to [upTo] (an id): the owner has heard them. */
+    suspend fun clearNotifications(upTo: Long): Boolean = false
 }
+
+/** One notification in the proxy's bucket (Jav-CAP PROTOCOL.md). */
+data class ProxyNote(val id: Long, val deviceName: String, val source: String, val title: String, val text: String, val at: Long)
 
 /** Voice activation's session control (sent back through the VPU's socket). */
 interface SessionControl {

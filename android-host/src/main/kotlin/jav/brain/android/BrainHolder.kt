@@ -63,6 +63,8 @@ object BrainHolder {
     @Volatile var localDevice: (() -> jav.dcm.DcmEngine?)? = null
     /** When the owner last touched this phone (epoch ms), for the wake referee; set by the app. */
     @Volatile var lastInput: (suspend () -> Long?)? = null
+    /** The recap when the owner is back, as a notification (Supervisor.recapNotify): the app shows it. */
+    @Volatile var recapNotify: (suspend (String, String) -> Unit)? = null
     @Volatile var askTrust: ((seen: String, pinned: String) -> Unit)? = null
 
     @Synchronized
@@ -103,6 +105,7 @@ object BrainHolder {
             jav.brain.WebSearch.renderer = { url -> WebViewPage.html(app, url) }
             val rt = BrainRuntime.start(config, llm, app.filesDir, File(app.filesDir, "link"), startup, askTrust = askTrust, localDevice = localDevice, lastInput = lastInput)
             val b = rt.brain
+            b.recapNotify = recapNotify
             runtime = rt
             _link.value = rt.link
             logJob = scope.launch {

@@ -90,7 +90,7 @@ class Supervisor(
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
         listOf("conversation", "math", "units", "random", "time") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
-        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until", "jobs.list") + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
+        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until", "jobs.list") + (if (network() != null) listOf("notifications.check") else emptyList()) + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
             (if (llm.canSee) listOf("screen.look") else emptyList()) + (if (localKnowledge != null) listOf("knowledge.remember", "knowledge.forget") else emptyList()) + appActions.keys)
     /** Memory and personality on this device (owner: no proxy set → still remember, locally). Javy's Customize edits it. */
     val localKnowledge: WritableKnowledge? get() = knowledge as? WritableKnowledge
@@ -626,7 +626,7 @@ class Supervisor(
             saidEarly = s; scope.launch { say(u.sessionId, s, kind) }
         }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
-        val forAddressed = u.source == "peer" || u.source == "manual" || u.source == "schedule"
+        val forAddressed = u.source == "peer" || u.source == "manual" || u.source == "schedule" || u.source == "recap"
         var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord, u.deviceId, forAddressed)
         if (u.source == "live") {
             update(turnId) { it.copy(status = "waiting for transcript", decision = attempt.decision, raw = attempt.raw) }
@@ -1087,6 +1087,7 @@ class Supervisor(
                 put("devices", kotlinx.serialization.json.JsonPrimitive(capabilityList()))
             })
             if (a.action == "jobs.list") return jobsList()
+            if (a.action == "notifications.check") return checkNotifications()
             if (a.action == "knowledge.remember" || a.action == "knowledge.forget") {
                 val k = localKnowledge ?: return ActionOutcome(self.name, a.action, false, error = "no memory on this device")
                 val text = (a.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
@@ -1232,6 +1233,46 @@ class Supervisor(
     @Volatile private var scheduleChecked = 0L
 
     /** Every minute: the workflows due now that list this Jav run, each as a request of its own (source "schedule"). */
+    // ---- notifications (owner: "notification buckets … Jav will analyse the contents occasionally … when the owner is back")
+
+    /** Set by the host (the phone): the recap on return as a summary notification (title, text) instead of spoken. */
+    @Volatile var recapNotify: (suspend (title: String, text: String) -> Unit)? = null
+
+    private fun noteLine(n: ProxyNote): String {
+        val ago = ((clock() - n.at) / 60_000).let { m -> when { m < 1 -> "just now"; m < 60 -> "$m min ago"; m < 1440 -> "${m / 60} h ago"; else -> "${m / 1440} days ago" } }
+        return "• ${n.title}" + (if (n.text.isNotBlank()) ": ${n.text.take(160)}" else "") + " ($ago)"
+    }
+
+    /** notifications.check: what's in the bucket, then cleared (the owner hears it now). */
+    private suspend fun checkNotifications(): ActionOutcome {
+        val n = network() ?: return ActionOutcome(self.name, "notifications.check", false, error = "no proxy: notifications come through it")
+        val list = n.notifications() ?: return ActionOutcome(self.name, "notifications.check", false, error = "the proxy didn't answer")
+        if (list.isNotEmpty()) n.clearNotifications(list.maxOf { it.id })
+        log(LogLevel.INFO, "notifications: ${list.size}")
+        return ActionOutcome(self.name, "notifications.check", true, buildJsonObject {
+            put("count", kotlinx.serialization.json.JsonPrimitive(list.size))
+            put("notifications", kotlinx.serialization.json.JsonPrimitive(if (list.isEmpty()) "nothing new" else list.takeLast(30).joinToString("\n") { noteLine(it) }))
+            if (list.size > 30) put("older", kotlinx.serialization.json.JsonPrimitive("${list.size - 30} older ones not shown"))
+        })
+    }
+
+    /** The owner is back: notifications waiting → said (a turn of its own) or, with [recapNotify], one summary notification. */
+    private suspend fun recapOnReturn() {
+        if (!config.recapOnReturn) return
+        val n = network() ?: return
+        val list = n.notifications()?.takeIf { it.isNotEmpty() } ?: return
+        val hook = recapNotify
+        if (hook != null) {
+            val title = if (list.size == 1) list[0].title else "${list.size} new while you were away"
+            val text = list.takeLast(8).joinToString("\n") { it.title + if (it.text.isNotBlank()) ": " + it.text.take(80) else "" }
+            runCatching { hook(title, text) }.onSuccess { n.clearNotifications(list.maxOf { it.id }) }
+            log(LogLevel.INFO, "recap: ${list.size} notifications as a summary notification")
+            return
+        }
+        log(LogLevel.INFO, "recap: ${list.size} notifications, said")
+        inbox.trySend(Utterance(null, "I'm back. Give me a short recap of my notifications.", "recap", null, null, config.deviceId).also { it.final.complete(null) })
+    }
+
     /** "start" workflows ran (once per run of the brain); the owner was away (idle ≥ awayMinutes) at the last check. */
     @Volatile private var startFired = false
     @Volatile private var away = false
@@ -1247,6 +1288,7 @@ class Supervisor(
 
     private suspend fun scheduleTick(now: Long) {
         val back = ownerReturned(now)
+        if (back) scope.launch { runCatching { recapOnReturn() } }
         val minute = now / 60_000
         val timeDue = minute > scheduleChecked
         if (!timeDue && !back && startFired) return
@@ -1820,6 +1862,17 @@ class Supervisor(
      * Small models sometimes say "Calling 0712…" with no action at all. Catch claims of doing something that
      * aren't backed by an action, and say the truth instead. Also: nothing to wait for without actions.
      */
+    private val RECAP_ASK = Regex("""\b(notifications?|recap|what did i miss|what have i missed|what i missed|catch me up|anything new for me|give me (a |the )?(quick |short )?(summary|rundown)(?! of (this|that|the (page|article|video|file|text)))|summary of (my )?(day|notifications|messages|emails))\b""", RegexOption.IGNORE_CASE)
+
+    /** "Check my notifications" / "give me a recap" with no notifications.check planned: it's checked (the bucket is where they are). */
+    private fun recapAsked(d: Decision, heard: String): Decision {
+        if (network() == null || !RECAP_ASK.containsMatchIn(heard) || d.actions.any { it.action == "notifications.check" }) return d
+        if (d.actions.any { it.action !in setOf("email.viewemails", "message.viewchats", "android-message.list") } && d.actions.isNotEmpty()) return d
+        log(LogLevel.INFO, "recap asked: notifications.check")
+        return d.copy(actions = listOf(PlannedAction(self.name, "notifications.check")), then = "continue", possible = true,
+            say = d.say.takeIf { it.isNotBlank() && !CLAIM.containsMatchIn(it) } ?: "Checking your notifications.")
+    }
+
     private fun mailOrChat(d: Decision, heard: String): Decision {
         val mail = MAIL_WORD.containsMatchIn(heard)
         // "Send a message / chat to …" is a chat message, never an email (owner); only mail words make it an email.
@@ -1975,7 +2028,7 @@ class Supervisor(
         // Emails and chats are different things (owner: "Jav should differentiate messages / emails; check my chats
         // should work too"): the owner's words name one, the model picked the other's action → swapped; chat or mail words
         // and no action of that kind at all → its list.
-        if (heard != null && d.addressed && !afterResults) d = mailOrChat(d, heard)
+        if (heard != null && d.addressed && !afterResults) d = mailOrChat(recapAsked(d, heard), heard)
         if (heard != null && !afterResults) d = dropRepeats(d, heard)
         // "What's your name?" is about Jav: an answer without Jav's name gave the owner's name (2B).
         if (heard != null && d.addressed && YOUR_NAME.containsMatchIn(heard)) {

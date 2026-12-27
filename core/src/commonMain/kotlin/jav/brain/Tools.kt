@@ -199,6 +199,7 @@ object ActionHints {
         "download.status" to "id: empty for all -> each download's progress",
         "download.cancel" to "id: empty = the one running",
         "jobs.list" to "-> what's downloading or running in the background, with its progress (how's the download going?)",
+        "notifications.check" to "-> what came in since the last check (new emails, chat messages…), newest last; then tell the owner briefly, grouped (who wrote, about what). For: check my notifications, give me a recap / summary, what did I miss, anything new",
         "android.viewlists" to "-> the owner's task lists: name, open tasks, which one new tasks go to",
         "android.completetask" to "THE action to mark a task done / completed / finished, or not done again. task: its title as said; done: true = done, false = not done; list: only if named, else empty",
         "android-call.dial" to "to: the contact's name as said (e.g. Alex) or a number; names are looked up in the contacts",
@@ -242,7 +243,7 @@ object ActionHints {
      */
     /** Actions that only read something: their result has to be told to the owner (another step reads it). */
     val reads = setOf(
-        "info.get", "media.info", "contacts.viewcontacts", "contacts.viewlists", "android.viewtasks", "android.viewlists", "download.status", "jobs.list", "calendar.viewcalendars", "calendar.viewevents", "calendar.viewevent",
+        "info.get", "media.info", "contacts.viewcontacts", "contacts.viewlists", "android.viewtasks", "android.viewlists", "download.status", "jobs.list", "notifications.check", "calendar.viewcalendars", "calendar.viewevents", "calendar.viewevent",
         "tasks.viewtasks", "tasks.viewlists", "email.viewaccounts", "email.viewemails", "email.read", "message.viewaccounts", "message.viewchats", "message.readchat", "android-message.list", "clipboard.get",
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",

@@ -353,3 +353,11 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   Pinterest's JSON; icons and logos dropped; size variants folded to the largest); with picture words a page with < 3
   goes through the headless browser (Cloudflare walls, script-built galleries). They become `lastPictures` (save with
   url=pictures) and the row of circles in Javy.
+- **Notifications and recaps** (owner: "Jav will analyze the contents of the bucket … when … the owner is available … on the
+  phone a summary notification … 'check for notifications' or 'give you a recap/summary'"): the proxy's bucket (Jav-CAP:
+  what the email / Matrix modules push) through `BrainNetwork.notifications` / `clearNotifications` (CapClient).
+  `notifications.check` on "this Jav" lists them as lines and clears them (the owner hears them now); RECAP_ASK words
+  ("check my notifications", "recap", "what did I miss", "give me a summary") force it (`recapAsked`). Back after
+  `awayMinutes` (`ownerReturned`, from `lastInput`) with some waiting: the PC gets a turn of source "recap" (said, Javy on
+  screen); a host with `recapNotify` (Javy's phone: BrainHolder.recapNotify) gets one summary notification instead.
+  `recapOnReturn` switches it off. NotificationsTest.

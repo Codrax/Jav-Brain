@@ -133,6 +133,20 @@ class CapClient(
         WakeVerdict(o["lead"]!!.jsonPrimitive.booleanOrNull == true, o["winnerName"]!!.jsonPrimitive.content, o["claims"]!!.jsonPrimitive.content.toInt())
     }.getOrNull()
 
+    override suspend fun notifications(): List<ProxyNote>? = runCatching {
+        val (st, body) = getJson("/notifications")
+        if (st != HttpStatusCode.OK) return null
+        (BrainJson.parseToJsonElement(body).jsonObject["items"] as? kotlinx.serialization.json.JsonArray).orEmpty().map { e ->
+            val o = e.jsonObject
+            fun s(k: String) = (o[k] as? JsonPrimitive)?.content.orEmpty()
+            ProxyNote(s("id").toLong(), s("deviceName"), s("source"), s("title"), s("text"), s("at").toLongOrNull() ?: 0)
+        }
+    }.getOrNull()
+
+    override suspend fun clearNotifications(upTo: Long): Boolean = runCatching {
+        postJson("/notifications/clear", buildJsonObject { put("upTo", JsonPrimitive(upTo)) }).first == HttpStatusCode.OK
+    }.getOrDefault(false)
+
     /**
      * Registers a device of this app on the proxy (owner: having the password is enough): its uuid, name and pairing
      * key go into cap.conf. Returns "added" | "updated" | "known"; throws if the proxy refuses or is too old.
