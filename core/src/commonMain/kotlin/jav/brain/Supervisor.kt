@@ -184,6 +184,23 @@ class Supervisor(
         log(LogLevel.INFO, "cancelled by the owner")
     }
 
+    /**
+     * Javy's overlay was put away while Jav works, without cancelling (owner): nothing more is heard from that
+     * conversation (later words are dropped; the request already said still gets its final transcript), and the request
+     * being worked on finishes its actions. [speak] = the owner swiped the orbs away to let Jav finish talking; otherwise
+     * (the overlay went off screen) Jav says nothing more for it.
+     */
+    fun detach(speak: Boolean) {
+        val sid = sessionId ?: pending?.sessionId ?: currentU?.sessionId
+        sid?.let { closed += it; while (closed.size > 50) closed.remove(closed.first()) }
+        if (!speak) {
+            currentU?.muted = true
+            pending?.muted = true
+            if (talkingNow()) stopTalking("overlay closed")
+        }
+        log(LogLevel.INFO, if (speak) "overlay swiped away: finishing out loud, not listening" else "overlay closed: finishing quietly, not listening")
+    }
+
     private class Utterance(val sessionId: String?, val text: String, val source: String, val audioStart: Long?, val audioEnd: Long?,
                             /** The device it was said on (VA's deviceId), or "" for this brain's own device. */
                             val deviceId: String = "", val from: String = "",
@@ -198,6 +215,8 @@ class Supervisor(
         @Volatile var heard: String = text
         /** Said its answer or ran an action: from here on it's finished, not replaced by newer words. */
         @Volatile var committed = false
+        /** The overlay went away without a cancel ([detach]): actions still run, nothing more is said. */
+        @Volatile var muted = false
         val voice get() = source == "live" || source == "transcript"
     }
 
@@ -339,7 +358,7 @@ class Supervisor(
         when (e.type) {
             "live" -> {
                 val adding = config.interrupt == "add" && current?.isActive == true
-                if (e.sessionId in quiet || (!adding && !mayHear(e.audioStart, e.audioEnd))) return
+                if (e.sessionId in quiet || (e.sessionId != null && e.sessionId in closed) || (!adding && !mayHear(e.audioStart, e.audioEnd))) return
                 // Talking over Jav's finished answer always works (owner: the setting is for while it works on one).
                 if (!adding && (config.interrupt == "anytime" || (config.interruptSpeaking && current?.isActive != true))) bargeIn(e.text)
                 if (!isEcho(e.audioStart, e.audioEnd) && !echoText(e.text.orEmpty(), partial = true)) _live.value = e
@@ -2310,6 +2329,7 @@ class Supervisor(
 
     private suspend fun say(sessionId: String?, text0: String, kind: String = "answer") {
         if (kind == "answer") currentU?.committed = true
+        if (currentU?.muted == true) { log(LogLevel.INFO, "not said (the overlay was closed): \"${text0.take(80)}\""); return }
         // Never two requests at once out loud (owner: it said the old answer while doing the new one): a new request's
         // first words stop what's left of an older one's.
         val turn = currentU

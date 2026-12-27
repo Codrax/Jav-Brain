@@ -491,3 +491,5 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - Fast tasks ignore ways of calling Jav (owner: "Hey", "Yo", "Yo you X", "Hey you X", "Hey X"… "there are plenty more"):
   `addressed` tries the request as written, then without greetings (hey, yo, ok, hi there, good morning, um, so…), "you" and a
   one- or two-word name after them, and without "…, buddy / mate / dude" at the end (not in a message being sent).
+- `Supervisor.detach(speak)` (Javy's overlay put away, owner): the session joins `closed` (later words dropped; a pending final
+  transcript still confirms), the request runs on; `speak = false` mutes it (`Utterance.muted`, `say` skips).

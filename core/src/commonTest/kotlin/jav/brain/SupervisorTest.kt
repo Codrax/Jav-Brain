@@ -928,6 +928,23 @@ class OneAtATimeTest {
         assertEquals(listOf("say", "stop", "say"), o.filter { it == "say" || it == "stop" }, o.toString())
     }
 
+    @Test fun theOverlayClosedMutesTheRequest() = runBlocking {
+        for (speak in listOf(false, true)) {
+            val out = mutableListOf<String>()
+            val b = Supervisor(BrainConfig(speculative = false), SlowLlm(ms = 600, answer = "Here you go."), { null },
+                StaticKnowledge(Knowledge(personality = "p")), { null },
+                object : OutputSink { override suspend fun emit(d: OutputDirective) { synchronized(out) { out += d.type } } },
+                { System.currentTimeMillis() }, { "now" })
+            b.start()
+            b.input("tell me something")
+            delay(200)
+            b.detach(speak)
+            withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(20) }
+            delay(100)
+            assertEquals(speak, synchronized(out) { "say" in out }, "speak=$speak: $out")
+        }
+    }
+
     @Test fun neverEvenWithTheWakeWord() = runBlocking {
         val said = mutableListOf<String>(); val b = brain(SlowLlm(ms = 4_000), said, interrupt = "never"); b.start()
         b.onEvent(BrainEvent("session", "s1", event = "wake"))
