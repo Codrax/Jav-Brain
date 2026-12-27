@@ -476,3 +476,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   the name search bounded to that box, anything further dropped), "nearest" (nearest / closest: 1.5 → 30 km, the closest 5), "" (a
   named place anywhere, nearest first). Set by the guard, the model, or read from the owner's words (`placeScope`). "Tell me if the
   nearby X is open" = the nearby X's with their hours. Overpass 429 / 5xx → the same query on overpass.private.coffee.
+- A named range ("within 100 km", "in a region of 20 km", "up to 5 miles away": `Places.rangeOf`, at most 200 km) becomes `within`
+  in meters: circles up to it, nothing beyond. "Find an IKEA within 100 km" is a map search even though IKEA isn't a kind.
+- Fast tasks match loosely (owner: "remove symbols, please, spaces, capitalization, 'Hey X', ', X' or any name calls"): `clean`
+  drops Jav's names (and the owner's own name for it), "hey / ok + any name," at the start, ", Name" at the end (not in a message
+  being sent), please / pls anywhere; a second try (`plain`) is lowercase with no symbols ("whats" = "what's").

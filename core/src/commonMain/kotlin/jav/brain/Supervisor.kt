@@ -3296,16 +3296,20 @@ class Supervisor(
     @Volatile private var placesGuarded: String? = null
     /** How far a search may go (Places.search within): what the model or the guard set, else the owner's words. */
     private fun placeScope(given: String): String = given.lowercase().takeIf { it in setOf("nearby", "nearest", "any") }?.let { if (it == "any") "" else it }
+        ?: given.toIntOrNull()?.toString() ?: Places.rangeOf(given)?.toString()   // "100 km" from the model
+        ?: Places.rangeOf(heardTextNow)?.toString()                             // a range the owner named wins over "nearby"
         ?: when { NEAREST_WORDS.containsMatchIn(heardTextNow) -> "nearest"; NEARBY_ASK.containsMatchIn(heardTextNow) -> "nearby"; else -> "" }
     private val NEAREST_WORDS = Regex("""\b(nearest|closest)\b""", RegexOption.IGNORE_CASE)
     // "Tell me if the nearby Lidl is open", "check whether La Pronto is still open".
     private val IF_OPEN = Regex("""^(?:tell me|let me know|check|see|find out|do you know)?\s*(?:if|whether)\s+(?:the\s+)?(.{2,60}?)\s+(?:is|are)\s+(?:still\s+|currently\s+)?open\b.*$""", RegexOption.IGNORE_CASE)
     internal fun placesAsked(heard: String): PlannedAction? {
-        val t = heard.trim().trimEnd('.', '?', '!')
+        var t = heard.trim().trimEnd('.', '?', '!')
         if (NOT_PLACES.containsMatchIn(t)) return null
+        val range = Places.rangeOf(t)
+        if (range != null) t = t.replace(Places.RANGE, " ").replace(Regex("\\s+"), " ").trim()
         fun search(q: String, near: String = "") = PlannedAction(self.name, "places.search", buildJsonObject {
             put("query", JsonPrimitive(q)); put("near", JsonPrimitive(near))
-            when { NEAREST_WORDS.containsMatchIn(t) -> put("within", JsonPrimitive("nearest")); NEARBY_ASK.containsMatchIn(t) || near.isNotEmpty() -> put("within", JsonPrimitive("nearby")) }
+            if (range != null) put("within", JsonPrimitive(range.toString())) else when { NEAREST_WORDS.containsMatchIn(t) -> put("within", JsonPrimitive("nearest")); NEARBY_ASK.containsMatchIn(t) || near.isNotEmpty() -> put("within", JsonPrimitive("nearby")) }
             if (OPEN_NOW.containsMatchIn(t)) put("open", JsonPrimitive("true")) })
         ADDRESS_OF.find(t)?.let { m -> return search(m.groupValues[1].trim()) }
         // "Is the nearby X open" / "tell me if the nearest X is open": the closest X around, with its hours (not only open ones).
@@ -3322,7 +3326,8 @@ class Supervisor(
             if (n.split(' ').size <= 6 && n.any { it.isUpperCase() || it.isDigit() } && !Regex("""\b(it|that|this|the (door|window|file|app|browser)|my)\b""", RegexOption.IGNORE_CASE).matches(n))
                 return PlannedAction(self.name, "places.info", buildJsonObject { put("name", JsonPrimitive(n)) }) }
         val near = NEAR_PLACE.find(t)?.groupValues?.get(1)?.trim()?.takeUnless { NEAR_SELF.matches(it) }.orEmpty()
-        if (NEARBY_ASK.containsMatchIn(t) || near.isNotEmpty() || PLACE_KINDS.containsMatchIn(t) && FIND_WORDS.containsMatchIn(t)) {
+        if (NEARBY_ASK.containsMatchIn(t) || near.isNotEmpty() || PLACE_KINDS.containsMatchIn(t) && (FIND_WORDS.containsMatchIn(t) || range != null) ||
+            range != null && FIND_WORDS.containsMatchIn(t)) {   // "find an IKEA within 100 km": a range = the map
             val q = Places.term(t.replace(NEARBY_ASK, " ").let { if (near.isNotEmpty()) it.replace(near, " ") else it }
                 .replace(FIND_WORDS, " ").replace(Regex("""\b(jav|javy|you device|yo|hey|please|now|for|this location|my location|locations?)\b""", RegexOption.IGNORE_CASE), " "))
             if (q.isNotBlank()) return search(q, near)

@@ -93,10 +93,17 @@ class Places(private val clock: () -> Long) {
         val term = term(query)
         if (term.isBlank()) throw IllegalStateException("what kind of place, or which one?")
         val point = lat != null && lon != null
-        val cap = when (within) { "nearby" -> NEARBY_M; "nearest" -> NEAREST_M; else -> null }.takeIf { point }
+        // A distance the owner named ("within 100 km", "in a region of 20 km"): meters, up to MAX_M.
+        val named = within.toIntOrNull()?.coerceIn(200, MAX_M)
+        val cap = (named ?: when (within) { "nearby" -> NEARBY_M; "nearest" -> NEAREST_M; else -> null }).takeIf { point }
         var found = emptyList<Place>()
         if (point) {
-            val radii = when (within) { "nearby" -> listOf(1_500, NEARBY_M); "nearest" -> listOf(1_500, 5_000, 15_000, NEAREST_M); else -> listOf(1_500, 5_000, 15_000) }
+            val radii = when {
+                named != null -> (listOf(1_500, 5_000, 15_000, 50_000).filter { it < named } + named)
+                within == "nearby" -> listOf(1_500, NEARBY_M)
+                within == "nearest" -> listOf(1_500, 5_000, 15_000, NEAREST_M)
+                else -> listOf(1_500, 5_000, 15_000)
+            }
             for (r in radii) {
                 found = runCatching { around(term, lat!!, lon!!, r) }.getOrElse { if (r == radii.last()) throw it else emptyList() }
                 if (found.size >= 3 || (found.isNotEmpty() && r >= 5_000)) break
@@ -218,6 +225,18 @@ class Places(private val clock: () -> Long) {
         /** "Nearby" / "in the area": this far at most. "The nearest": up to this. */
         const val NEARBY_M = 5_000
         const val NEAREST_M = 30_000
+        /** The widest range one may name (Overpass gets slow and refuses beyond this). */
+        const val MAX_M = 200_000
+
+        /** "within 100 km", "in a 20 km radius", "in a region of 5 miles", "up to 800 m away" → meters (null = none named). */
+        fun rangeOf(text: String): Int? {
+            val m = RANGE.find(text) ?: return null
+            val n = m.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
+            val u = m.groupValues[2].lowercase()
+            val meters = when { u.startsWith("mi") -> n * 1609.0; u == "m" || u.startsWith("met") -> n; else -> n * 1000.0 }
+            return meters.toInt().takeIf { it > 0 }
+        }
+        val RANGE = Regex("""\b(?:within|in a radius of|in a region of|in an area of|in a range of|up to|less than|under|at most|max(?:imum)?(?: of)?|in a|in an|inside)?\s*(\d+(?:[.,]\d+)?)\s*(km|kms|kilomet(?:er|re)s?|k|m|met(?:er|re)s?|mi|miles?)\b(?:\s*(?:radius|region|area|range|around( me| here)?|away|from (?:me|here)|of (?:me|here)))?""", RegexOption.IGNORE_CASE)
         private const val NOMINATIM = "https://nominatim.openstreetmap.org/search"
         private const val OVERPASS = "https://overpass-api.de/api/interpreter"
         private const val OVERPASS_MIRROR = "https://overpass.private.coffee/api/interpreter"

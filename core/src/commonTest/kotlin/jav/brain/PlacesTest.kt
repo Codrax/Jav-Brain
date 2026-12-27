@@ -113,6 +113,10 @@ class PlacesAskTest {
         kotlin.test.assertEquals("""places.search {"query":"lidl","near":"","within":"nearest"}""", ask("Is the nearest Lidl open?"))
         kotlin.test.assertEquals("""places.search {"query":"pharmacy","near":"","within":"nearest"}""", ask("Find the nearest pharmacy"))
         kotlin.test.assertEquals("""places.search {"query":"supermarket","near":"","within":"nearby"}""", ask("supermarkets in the area"))
+        kotlin.test.assertEquals("""places.search {"query":"ikea","near":"","within":"100000"}""", ask("Find an IKEA in a region of 100 km"))
+        kotlin.test.assertEquals("""places.search {"query":"camping","near":"","within":"50000"}""", ask("camping places within 50 km"))
+        kotlin.test.assertEquals("""places.search {"query":"pizza","near":"","within":"8045"}""", ask("pizza places nearby up to 5 miles away"))
+        kotlin.test.assertEquals(100_000, Places.rangeOf("search in a 100km radius"))
         kotlin.test.assertEquals(null, ask("Search the web for the best pizza recipes"))
         kotlin.test.assertEquals(null, ask("Is the door open?"))
         kotlin.test.assertEquals(null, ask("What's the weather tomorrow?"))
@@ -141,7 +145,9 @@ class FastTasksTest {
 
     @kotlin.test.Test fun phrasings() = kotlinx.coroutines.runBlocking {
         val cases = mapOf(
-            "Jav, what time is it?" to "time", "what's the date today" to "time", "Hey Jav, what is 15 times 23?" to "calc",
+            "Jav, what time is it?" to "time", "WHAT TIME IS IT, JAV???" to "time", "Hey Bob, whats   the time" to "time",
+            "what time is it please, Jarvis" to "time", "next song, please!!" to "music", "can you please lock the screen?" to "lock",
+            "Take a screenshot... please, Javy" to "screenshot", "what's the time, Alex?" to "time", "what's the date today" to "time", "Hey Jav, what is 15 times 23?" to "calc",
             "check my email please" to "checkemail", "Do I have new emails?" to "checkemail", "next song" to "music", "Pause" to "music",
             "take a screenshot" to "screenshot", "Open Firefox" to "openapp", "open youtube.com" to "url", "call Alex" to "call",
             "text Mom saying I'm on my way" to "sendsms", "email Ana saying I'll be late" to "sendemail", "start recording" to "recordstart",

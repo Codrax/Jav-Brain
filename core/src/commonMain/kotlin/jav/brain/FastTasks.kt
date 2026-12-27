@@ -47,13 +47,18 @@ class FastTasks internal constructor(private val host: Host) {
     // ------------------------------------------------------------------ the phrasings
 
     private fun match(text0: String, enabled: (String) -> Boolean): Match? {
-        val (text, kind) = clean(text0)
+        val (text, kind) = clean(text0, host.selfName)
         if (text.isBlank()) return null
-        for (r in rules) {
-            if (!enabled(r.category)) continue
-            val m = r.re.matchEntire(text) ?: continue
-            val go = r.make(m, text, kind) ?: continue
-            return Match(r.category, go)
+        // As said, then without symbols (owner: "remove symbols … so it has chances to match"); the first keeps what a
+        // calculation, a link or a message's text needs.
+        for (t in listOf(text, plain(text)).distinct()) {
+            if (t.isBlank()) continue
+            for (r in rules) {
+                if (!enabled(r.category)) continue
+                val m = r.re.matchEntire(t) ?: continue
+                val go = r.make(m, t, kind) ?: continue
+                return Match(r.category, go)
+            }
         }
         return null
     }
@@ -444,20 +449,48 @@ class FastTasks internal constructor(private val host: Host) {
         private val DAYS = listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
         private val MONTHS = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 
-        private val LEAD = Regex("""^(?:(?:hey|hi|ok|okay|yo)\s+)?(?:jav jav|jav|javy|jarvis|java|jeff|you device)\b[\s,.!:]*""", RegexOption.IGNORE_CASE)
-        private val POLITE = Regex("""^(?:(?:please|can you|could you|would you|will you|i want you to|i'd like you to|i need you to|go ahead and|just)\s+)+""", RegexOption.IGNORE_CASE)
-        private val TAIL = Regex("""(?:[\s,]+(?:please|for me|thanks|thank you|now please|real quick))+$""", RegexOption.IGNORE_CASE)
+        private const val NAMES = """jav jav|jav|javy|jarvis|java|jeff|jay|you device"""
+        private val LEAD = Regex("""^(?:(?:hey|hi|hello|ok|okay|yo)\s+)?(?:$NAMES)\b[\s,.!:]*""", RegexOption.IGNORE_CASE)
+        // "Hey Bob, …" / "Ok Google: …": a greeting and one name before a comma or colon.
+        private val LEAD_ANY = Regex("""^(?:hey|hi|hello|ok|okay|yo)\s+[\p{L}'-]+\s*[,.!:]\s*""", RegexOption.IGNORE_CASE)
+        // "…, Jav" / "…, Bob" at the end: a name called (one capitalised word, or one of Jav's names).
+        private val TAIL_NAME = Regex("""\s*,\s*\p{Lu}[\p{Ll}'-]*\s*[.!?]*$""")   // case-sensitive: a capital = a name
+        // …but not the end of a message being sent ("text Mom saying see you, Bob").
+        private val MESSAGE_BODY = Regex("""\b(saying|say|that|tell|text|message|email|e-mail|write|reply)\b""", RegexOption.IGNORE_CASE)
+        private val TAIL_JAV = Regex("""\s*,?\s*\b(?:$NAMES)\s*[.!?]*$""", RegexOption.IGNORE_CASE)
+        private val POLITE = Regex("""^(?:(?:please|pls|plz|kindly|can you|could you|would you|will you|i want you to|i'd like you to|i need you to|go ahead and|just)\s+)+""", RegexOption.IGNORE_CASE)
+        private val TAIL = Regex("""(?:[\s,]+(?:please|pls|plz|for me|thanks|thank you|now please|real quick))+$""", RegexOption.IGNORE_CASE)
+        private val PLEASE = Regex("""[\s,]*\b(?:please|pls|plz)\b[\s,]*""", RegexOption.IGNORE_CASE)
+        // Contractions written without the apostrophe once symbols are gone.
+        private val NO_APOSTROPHE = mapOf("whats" to "what's", "wheres" to "where's", "hows" to "how's", "thats" to "that's",
+            "todays" to "today's", "dont" to "don't", "doesnt" to "doesn't", "im" to "i'm", "ive" to "i've", "id" to "i'd", "whos" to "who's")
         private val ON_DEVICE = Regex("""\s+on (?:the |my |this )?(phone|mobile|computer|pc|laptop|desktop)$""", RegexOption.IGNORE_CASE)
 
         /** The request without the name, "please" and "on the phone" (which picks the device): (words, "phone" / "computer" / null). */
-        internal fun clean(t: String): Pair<String, String?> {
-            var s = t.trim().trimEnd('.', '?', '!', ' ')
+        internal fun clean(t: String, selfName: String = ""): Pair<String, String?> {
+            var s = t.trim().replace(Regex("\\s+"), " ").trimEnd('.', '?', '!', ' ')
+            // Jav's own name as set by the owner counts like "Jav".
+            if (selfName.isNotBlank() && selfName.lowercase() !in NAMES.split('|')) {
+                val n = Regex.escape(selfName.trim())
+                s = s.replace(Regex("""^(?:(?:hey|hi|hello|ok|okay|yo)\s+)?$n\b[\s,.!:]*""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s*,?\s*\b$n\s*[.!?]*$""", RegexOption.IGNORE_CASE), "").trim()
+            }
             s = LEAD.replace(s, "").trim()
+            s = LEAD_ANY.replace(s, "").trim()
+            if (!MESSAGE_BODY.containsMatchIn(s)) s = TAIL_NAME.replace(s, "").trim()
+            s = TAIL_JAV.replace(s, "").trim()
             s = POLITE.replace(s, "").trim()
             s = TAIL.replace(s, "").trim().trimEnd('.', '?', '!', ',', ' ')
             var kind: String? = null
             ON_DEVICE.find(s)?.let { m -> kind = if (m.groupValues[1].lowercase() in setOf("phone", "mobile")) "phone" else "computer"; s = s.removeRange(m.range).trim() }
-            return s to kind
+            return s.replace(Regex("\\s+"), " ") to kind
+        }
+
+        /** Lowercase, no symbols, no "please" anywhere, single spaces (the second try at a match). */
+        internal fun plain(t: String): String {
+            var s = t.lowercase().replace('’', '\'').replace(PLEASE, " ")
+            s = s.replace(Regex("""[^\p{L}\p{N}\s]"""), " ").replace(Regex("\\s+"), " ").trim()
+            return s.split(' ').joinToString(" ") { NO_APOSTROPHE[it] ?: it }
         }
     }
 }
