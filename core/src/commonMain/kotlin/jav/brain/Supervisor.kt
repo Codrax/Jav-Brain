@@ -267,6 +267,14 @@ class Supervisor(
                 }
             }
         }
+        // Workflow schedules (owner: "the chatbot checks periodically"): every minute, local time.
+        scope.launch {
+            delay(2_000)   // the device list first
+            while (true) {
+                runCatching { scheduleTick(clock()) }.onFailure { if (it is CancellationException) throw it; log(LogLevel.DEBUG, "schedule check: ${it.message}") }
+                delay(15_000)
+            }
+        }
         scope.launch {
             refreshDevices(force = true)
             // Read the system prompt now, so the first utterance doesn't wait for it.
@@ -616,7 +624,7 @@ class Supervisor(
             saidEarly = s; scope.launch { say(u.sessionId, s, kind) }
         }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
-        val forAddressed = u.source == "peer" || u.source == "manual"
+        val forAddressed = u.source == "peer" || u.source == "manual" || u.source == "schedule"
         var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord, u.deviceId, forAddressed)
         if (u.source == "live") {
             update(turnId) { it.copy(status = "waiting for transcript", decision = attempt.decision, raw = attempt.raw) }
@@ -663,7 +671,7 @@ class Supervisor(
 
         // "Run the X workflow" (owner: the phone's 2B listed folders and apps instead, and "Wake PC" came out "WakeBC"):
         // the closest workflow name runs directly, whatever the model planned.
-        workflowAsked(text)?.let { d = it }
+        workflowAsked(text, exact = u.from.takeIf { u.source == "schedule" })?.let { d = it }
         tellAsked(text)?.let { d = it }
 
         // Addressed: work in steps. Each step: say (a progress update, or the answer on the last step), run its
@@ -950,6 +958,14 @@ class Supervisor(
                 ?.let { fact -> a0.copy(args = JsonObject(a0.args + ("fact" to kotlinx.serialization.json.JsonPrimitive(absoluteDates(fact))))) } ?: a0
             // The receiving Jav learns who wrote.
             "ai.tell" -> a0.copy(args = JsonObject(a0.args + ("from" to kotlinx.serialization.json.JsonPrimitive("Jav on ${config.deviceId}"))))
+            // The owner's words for when → cron (the server takes only cron), names of Javs → their uuids.
+            "workflows.schedule" -> scheduleArgs(a0) ?: return ActionOutcome(a0.device, a0.action, false,
+                error = "I didn't understand when: say it like 'every weekday at 8 am' or 'every 30 minutes'")
+            "workflows.devices" -> javUuids(a0.args["devices"]).let { (ids, unknown) ->
+                if (unknown.isNotEmpty()) return ActionOutcome(a0.device, a0.action, false, error = "no Jav called ${unknown.joinToString(", ")}" +
+                    " (there are: ${(listOf(self.name) + javs().map { it.name }).joinToString(", ")})")
+                a0.copy(args = JsonObject(a0.args + ("devices" to kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) }))))
+            }
             else -> a0
         }
         // No typing into a terminal Jav opened itself unless the owner asked for typing: that's running commands, which
@@ -1089,7 +1105,121 @@ class Supervisor(
         if (r.ok && a.action == "download.status") showJobs(_jobs.value.filter { it.device == dev.name }.map { it.key })
         if (a.action == "workflows.create" && !r.ok && r.error?.contains("already a workflow") == true)
             return r.copy(error = r.error + ": to change it, use workflows.add_step / move_step / remove_step / change_step on it")
+        if (r.ok && a.action == "workflows.run") notHere(r.data?.get("devices"))?.let { why ->
+            val n = (r.data?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: "That workflow"
+            return r.copy(ok = false, data = null, error = "\"$n\" isn't run here: $why")
+        }
+        if (r.ok && a.action.startsWith("workflows.") && a.action != "workflows.export") return afterWorkflow(a, readableWorkflow(r))
         return if (a.action == "workflows.run" || a.action == "workflows.export") afterWorkflow(a, r) else r
+    }
+
+    // ---- workflow schedules and devices (owner: "auto run … explained naturally in words", "pick on which AI devices")
+
+    /** The Javs of the proxy (other brains): devices with ai.tell. This Jav itself is [self]. */
+    private fun javs() = _devices.value.filter { "ai.tell" in it.actions && it.uuid != selfUuid() }
+
+    private fun javName(uuid: String) = if (uuid == selfUuid()) "${self.name} (${config.deviceId.ifBlank { "here" }})"
+        else _devices.value.firstOrNull { it.uuid == uuid }?.name ?: "an unknown Jav"
+
+    /** Names (or uuids) of Javs → uuids; the second list is what matched none. */
+    private fun javUuids(e: kotlinx.serialization.json.JsonElement?): Pair<List<String>, List<String>> {
+        val names = when (e) {
+            is kotlinx.serialization.json.JsonArray -> e.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+            is kotlinx.serialization.json.JsonPrimitive -> e.content.split(',', ';').flatMap { it.split(Regex("""\s+and\s+""")) }
+            else -> emptyList()
+        }.map { it.trim() }.filter { it.isNotEmpty() && !Regex("""^(any|all|every|none|anywhere|everywhere)\b.*""", RegexOption.IGNORE_CASE).matches(it) }
+        val ids = mutableListOf<String>(); val unknown = mutableListOf<String>()
+        for (n0 in names) {
+            val n = n0.replace(Regex("""^(the\s+|jav\s+on\s+(the\s+)?|javy\s+on\s+(the\s+)?)""", RegexOption.IGNORE_CASE), "").trim()
+            val me = selfUuid()
+            if (me != null && (Regex("""^(this|here|you|yourself|this jav|this device|me)$""", RegexOption.IGNORE_CASE).matches(n) || n.equals(config.deviceId, true) || n == me)) { ids += me; continue }
+            val js = javs()
+            fun norm(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
+            val hit = js.firstOrNull { it.uuid == n } ?: js.firstOrNull { it.name.equals(n, true) }
+                ?: js.filter { norm(it.name).contains(norm(n)) || norm(it.model.orEmpty()).contains(norm(n)) }.singleOrNull()
+                ?: when {   // a kind: "the PC", "the phone"
+                    Regex("""^(pc|computer|desktop|laptop)$""", RegexOption.IGNORE_CASE).matches(n) -> js.filter { it.kind == "computer" || Regex("(?i)pc|desktop|computer|laptop").containsMatchIn(it.name) }.singleOrNull()
+                    Regex("""^(phone|mobile|android|tablet)$""", RegexOption.IGNORE_CASE).matches(n) -> js.filter { it.kind == "phone" || Regex("(?i)phone|android|samsung|pixel").containsMatchIn(it.name + " " + it.model.orEmpty()) }.singleOrNull()
+                    else -> null
+                }
+            if (hit != null) ids += hit.uuid else unknown += n0
+        }
+        return ids.distinct() to unknown
+    }
+
+    /** workflows.schedule {name, when}: words → {name, cron, enabled}. Null = not understood. */
+    private fun scheduleArgs(a: PlannedAction): PlannedAction? {
+        fun arg(k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val w = arg("when").ifEmpty { arg("cron") }.ifEmpty { arg("schedule") }
+        val name = a.args["name"] ?: kotlinx.serialization.json.JsonPrimitive("")
+        fun out(cron: String, enabled: Boolean?) = a.copy(args = buildJsonObject {
+            put("name", name); put("cron", kotlinx.serialization.json.JsonPrimitive(cron))
+            if (enabled != null) put("enabled", kotlinx.serialization.json.JsonPrimitive(enabled))
+        })
+        return when {
+            Regex("""^(off|stop|pause|disable|disabled|switch off|turn off)$""", RegexOption.IGNORE_CASE).matches(w) -> out("", false)
+            Regex("""^(on|enable|enabled|resume|switch on|turn on|start)$""", RegexOption.IGNORE_CASE).matches(w) -> out("", true)
+            Regex("""^(never|none|no schedule|remove|delete|clear|manual|manually)$""", RegexOption.IGNORE_CASE).matches(w) -> out("", null)
+            else -> Cron.fromWords(w)?.let { out(it, true) }
+        }
+    }
+
+    /** A workflows.* result for the model and the owner: the schedule in words, the Javs by name. */
+    private fun readableWorkflow(r: ActionOutcome): ActionOutcome {
+        val data = r.data ?: return r
+        fun fix(o: JsonObject): JsonObject {
+            val m = o.toMutableMap()
+            (o["auto"] as? JsonObject)?.let { au ->
+                val cron = (au["cron"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                val on = (au["enabled"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull == "true"
+                m["runs automatically"] = kotlinx.serialization.json.JsonPrimitive(Cron.describe(cron) + if (on) "" else " (switched off)")
+                m.remove("auto")
+            }
+            (o["devices"] as? kotlinx.serialization.json.JsonArray)?.let { d ->
+                val ids = d.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+                m["runs on"] = kotlinx.serialization.json.JsonPrimitive(if (ids.isEmpty()) "any Jav (not by schedule)" else ids.joinToString(", ") { javName(it) })
+                m.remove("devices")
+            }
+            return JsonObject(m)
+        }
+        val m = fix(data).toMutableMap()
+        (data["workflows"] as? kotlinx.serialization.json.JsonArray)?.let { l -> m["workflows"] = kotlinx.serialization.json.JsonArray(l.map { (it as? JsonObject)?.let(::fix) ?: it }) }
+        return r.copy(data = JsonObject(m))
+    }
+
+    /** Null when this Jav may run a workflow with these [devices] (empty = any), else why not. */
+    private fun notHere(devices: kotlinx.serialization.json.JsonElement?): String? {
+        val ids = (devices as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }.orEmpty()
+        if (ids.isEmpty() || selfUuid() == null || selfUuid() in ids) return null
+        return "it runs only on " + ids.joinToString(" and ") { javName(it) }
+    }
+
+    /** Minutes already checked, so a workflow runs once per due minute. */
+    @Volatile private var scheduleChecked = 0L
+
+    /** Every minute: the workflows due now that list this Jav run, each as a request of its own (source "schedule"). */
+    private suspend fun scheduleTick(now: Long) {
+        val minute = now / 60_000
+        if (minute <= scheduleChecked) return
+        scheduleChecked = minute
+        val me = selfUuid() ?: return
+        val g = gateway() ?: return
+        val dev = _devices.value.firstOrNull { it.connected && "workflows.list" in it.actions } ?: return
+        val r = kotlinx.coroutines.withTimeoutOrNull(15_000) { runCatching { g.control(dev.uuid, "workflows.list", JsonObject(emptyMap())) }.getOrNull() } ?: return
+        if (!r.ok) return
+        val fields = cronFields(now)
+        for (w in (r.data?.get("workflows") as? kotlinx.serialization.json.JsonArray).orEmpty()) {
+            val o = w as? JsonObject ?: continue
+            val name = (o["name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: continue
+            val au = o["auto"] as? JsonObject ?: continue
+            if ((au["enabled"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull != "true") continue
+            val ids = (o["devices"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }.orEmpty()
+            if (me !in ids) continue
+            val cron = (au["cron"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+            if (!Cron.matches(cron, fields)) continue
+            log(LogLevel.INFO, "scheduled workflow \"$name\" (${Cron.describe(cron)})")
+            inbox.trySend(Utterance(null, "Run the workflow $name", "schedule", null, null, config.deviceId, from = name).also { it.final.complete(null) })
+        }
     }
 
     /** A bulleted answer out loud (owner wanted lists one per line on screen): the bullets go, each item ends as a phrase. */
@@ -2035,13 +2165,18 @@ class Supervisor(
 
     private val TERMINAL_APP = Regex("""\b(kitty|konsole|terminal|xterm|alacritty|wezterm|foot|gnome-terminal|ptyxis|tilix|terminator|yakuake|cmd|powershell|termux)\b""", RegexOption.IGNORE_CASE)
     private val TYPE_WORDS = Regex("""\b(type|typing|write|enter|press|paste)\b""", RegexOption.IGNORE_CASE)
+    private val SCHEDULE_WORDS = Regex("""\b(automatically|by itself|on its own|on a schedule|schedule[ds]?|every\s+(day|morning|evening|night|week|weekday|weekend|month|hour|minute|\d+|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?|each\s+(day|morning|evening|week|weekday|hour)|daily|hourly|weekly|monthly|on weekdays|on weekends)\b""", RegexOption.IGNORE_CASE)
     private val RUN_WORKFLOW = Regex("""\b(?:run|start|do|play|execute|launch)\s+(?:the\s+|my\s+)?(?:(?:work\s?flow|routine)\s+(?:called\s+|named\s+)?(?<a>[\w' -]{1,40}?)|(?<b>[\w' -]{1,40}?)\s+(?:work\s?flow|routine))\b""", RegexOption.IGNORE_CASE)
 
     /** The owner asked to run a workflow by name: workflows.run on the closest name (spelling or hearing slips allowed). */
-    private suspend fun workflowAsked(text: String): Decision? {
-        val m = RUN_WORKFLOW.find(text) ?: return null
-        val said = (m.groups["a"]?.value ?: m.groups["b"]?.value).orEmpty()
-            .replace(Regex("""\b(please|now|again|for me|jav|javy|jamey|jamie|jay)\b""", RegexOption.IGNORE_CASE), " ").trim()
+    private suspend fun workflowAsked(text: String, exact: String? = null): Decision? {
+        val said = exact ?: run {
+            // "Run X automatically every weekday at 8" sets its schedule (the model: workflows.schedule), it doesn't run it now.
+            if (SCHEDULE_WORDS.containsMatchIn(text)) return null
+            val m = RUN_WORKFLOW.find(text) ?: return null
+            (m.groups["a"]?.value ?: m.groups["b"]?.value).orEmpty()
+                .replace(Regex("""\b(please|now|again|for me|jav|javy|jamey|jamie|jay)\b""", RegexOption.IGNORE_CASE), " ").trim()
+        }
         if (said.isBlank()) return null
         refreshDevices(force = false)
         // Not there / no such name: said plainly (owner's log: offline, the 4B "ran" it by typing into a terminal).
@@ -2049,12 +2184,17 @@ class Supervisor(
             possible = false, say = say, then = "listen")
         val dev = _devices.value.firstOrNull { it.connected && "workflows.run" in it.actions && "workflows.list" in it.actions }
             ?: return cant("I can't reach your workflows right now.")
-        val listed = act(PlannedAction(dev.name, "workflows.list"))
+        // Straight from the server (not act: its result is made readable, without the uuids checked below).
+        val listed = gateway()?.let { g -> runCatching { g.control(dev.uuid, "workflows.list", JsonObject(emptyMap())) }.getOrNull() }
+            ?: ActionOutcome(dev.name, "workflows.list", false, error = "the proxy didn't answer")
         if (!listed.ok) return cant("I couldn't read your workflows: ${listed.error}")
         val names = (listed.data?.get("workflows") as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull {
             ((it as? JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
-        val best = closestName(said, names) ?: return cant(if (names.isEmpty()) "You don't have any workflows yet."
+        val best = (if (exact != null) names.firstOrNull { it == exact } else closestName(said, names)) ?: return cant(if (names.isEmpty()) "You don't have any workflows yet."
             else "I don't have a workflow called $said. You have: ${names.joinToString(", ")}.")
+        val entry = (listed.data?.get("workflows") as? kotlinx.serialization.json.JsonArray)?.firstOrNull {
+            ((it as? JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull == best } as? JsonObject
+        notHere(entry?.get("devices"))?.let { why -> return cant("I don't run $best here: ${why.replaceFirst("it runs", "it's set to run")}.") }
         log(LogLevel.INFO, "run workflow \"$said\" → \"$best\" (direct)")
         return Decision(addressed = true, reasoning = "run the workflow $best", intent = "run workflow $best",
             say = "Running $best.", then = "listen",

@@ -336,3 +336,11 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   actions (contacts.*, calendar.*event*, tasks.* = the CalDAV server's, email.*, message.*) are in Tools.kt.
 - **"CONFIRM: …" from a screenless device** (Jav-Caldav, Jav-Email, Jav-Matrix run with `askThroughClient`): `act()` asks
   the owner with `confirmSend` (the same popup) and sends the action again with `_confirmed`; no screen / no = not done.
+- **Workflow auto-run** (owner: "auto run … at times, explained naturally in words … the chatbot checks periodically", "pick
+  on which AI devices"): the server keeps `auto {cron, enabled}` + `devices` (Javs' uuids). `workflows.schedule {name, when}`
+  takes the owner's words (`Cron.fromWords`: "every weekday at 8 am", "every 15 minutes between 9 and 5", on / off / never);
+  `workflows.devices {name, devices}` takes Jav names ("this Jav", "the phone") → uuids. Results reach the model as "runs
+  automatically: Every weekday at 08:00" / "runs on: …" (`Cron.describe`). Every 15 s the brain checks the current minute
+  (local time, once per minute) and queues the due workflows listing its own uuid as a turn of source "schedule"
+  (`scheduleTick`). A workflow with devices runs by hand only on those Javs (else "I don't run X here…"). "Run X
+  automatically every …" (SCHEDULE_WORDS) is never the direct run.
