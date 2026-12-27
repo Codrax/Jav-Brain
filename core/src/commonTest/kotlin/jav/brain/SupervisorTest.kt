@@ -944,6 +944,20 @@ class OneAtATimeTest {
         assertEquals(1, b.turns.value.size, b.turns.value.map { it.input }.toString())
     }
 
+    // Owner: "So what are my next events in calendar, Jay?" after an answer was ignored: the clip's audio began while Jav
+    // still worked (segments are back to back), so it counted as said while busy, though nothing ran any more.
+    @Test fun addInformationAfterTheRequestEndedIsANewRequest() = runBlocking {
+        val said = mutableListOf<String>(); val llm = SlowLlm(ms = 300); val b = brain(llm, said, interrupt = "add"); b.start()
+        val t0 = System.currentTimeMillis()
+        b.onEvent(BrainEvent("transcript", "s1", text = "Jav, what's the weather", audioStart = t0 - 2_000, audioEnd = t0))
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        delay(7_000)   // the answer's "more words" window is over
+        b.onEvent(BrainEvent("transcript", "s1", text = "So what are my next events in calendar, Jay?", audioStart = t0 + 100, audioEnd = System.currentTimeMillis()))
+        runCatching { withTimeout(10_000) { while (b.turns.value.size < 2) delay(20) } }
+            .onFailure { error(b.log.value.joinToString("\n") { it.message } + "\nTURNS " + b.turns.value.map { it.input + "/" + it.status }) }
+        assertTrue("calendar" in b.turns.value.first().input, b.turns.value.map { it.input }.toString())
+    }
+
     @Test fun wordsWrittenTogetherHeardApartAreItsOwnVoice() = runBlocking {
         val said = mutableListOf<String>()
         val b = brain(SlowLlm(answer = "Opening WaterFox on your computer."), said, interrupt = "anytime"); b.start()

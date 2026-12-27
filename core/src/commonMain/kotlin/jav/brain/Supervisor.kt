@@ -437,7 +437,11 @@ class Supervisor(
             log(LogLevel.INFO, "more information for the request: \"$text\"")
             return
         }
-        if (ownVoice || !mayHear(e.audioStart, e.audioEnd)) {
+        // "add" and nothing running any more: there's no request to add to, so the words are a new one. The clip's audio
+        // can start long before (VPU segments are back to back: the silence while Jav worked is in it), so the "said while
+        // busy" check at its middle dropped follow-ups said after the answer (owner: "…, Jay?" often ignored).
+        val addButFree = config.interrupt == "add" && current?.isActive != true && text.isNotBlank()
+        if (ownVoice || (!addButFree && !mayHear(e.audioStart, e.audioEnd))) {
             log(LogLevel.DEBUG, if (ownVoice) "ignored own voice: \"$text\"" else "ignored while Jav works (interrupt: ${config.interrupt}): \"$text\"")
             pending?.takeIf { it.sessionId == e.sessionId }?.let { pending = null; it.final.complete("") }
             return
