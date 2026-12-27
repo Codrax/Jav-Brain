@@ -1011,12 +1011,31 @@ class Supervisor(
                 val (engine, arg) = if (a.action == "web.search") WebSearch.namedEngine(raw, lastRequest, config) else null to raw
                 log(LogLevel.INFO, "${a.action}: $arg" + (engine?.let { " (on $it)" } ?: ""))
                 return try {
-                    if (a.action == "web.read") ActionOutcome(self.name, a.action, true, buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive(web.read(arg))) })
+                    if (a.action == "web.read") {
+                        // The page's pictures too (owner: "it failed to just read the pictures from the <img> tag").
+                        val page = web.readPage(arg, wantPictures = PICTURE_WORD.containsMatchIn(heardTextNow + " " + lastRequest))
+                        if (page.pictures.isNotEmpty()) lastPictures = page.pictures
+                        ActionOutcome(self.name, a.action, true, buildJsonObject {
+                            put("text", kotlinx.serialization.json.JsonPrimitive(page.text))
+                            if (page.pictures.isNotEmpty()) {
+                                put("pictures", kotlinx.serialization.json.JsonPrimitive("${page.pictures.size} on this page (save with download.start url=pictures or picture:1..${page.pictures.size})"))
+                                put("images", BrainJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(WebSearch.ImageHit.serializer()), page.pictures))
+                            }
+                        })
+                    }
                     else kotlinx.coroutines.coroutineScope {
                         // Pictures alongside (owner: a row of images under the answer); the model never sees them.
                         val pics = async { web.images(arg, engine = engine) }
                         val (text, hits) = web.searchWithHits(arg, engine)
-                        val imgs = pics.await()
+                        var imgs = pics.await()
+                        // The picture search refused or found few (DuckDuckGo's image API asks for a browser challenge now):
+                        // the results' own pages, then Wikipedia's (owner: "why go to other sites").
+                        if (imgs.size < 4 && PICTURE_WORD.containsMatchIn(arg + " " + heardTextNow + " " + lastRequest)) {
+                            val more = web.picturesFromPages(hits.map { it.url })
+                            log(LogLevel.INFO, "pictures: ${imgs.size} from the picture search, ${more.size} from the result pages")
+                            imgs = (imgs + more).distinctBy { it.full }.take(12)
+                            if (imgs.isEmpty()) imgs = web.images(arg, engine = "wikipedia")
+                        }
                         if (imgs.isNotEmpty()) lastPictures = imgs
                         ActionOutcome(self.name, a.action, true, buildJsonObject {
                             put("results", kotlinx.serialization.json.JsonPrimitive(text))
@@ -1156,12 +1175,24 @@ class Supervisor(
             put("name", name); put("cron", kotlinx.serialization.json.JsonPrimitive(cron))
             if (enabled != null) put("enabled", kotlinx.serialization.json.JsonPrimitive(enabled))
         })
+        fun trigger(on: String) = a.copy(args = buildJsonObject { put("name", name); put("cron", kotlinx.serialization.json.JsonPrimitive("")); put("on", kotlinx.serialization.json.JsonPrimitive(on)); put("enabled", kotlinx.serialization.json.JsonPrimitive(true)) })
         return when {
+            START_WORDS.containsMatchIn(w) -> trigger("start")
+            RETURN_WORDS.containsMatchIn(w) -> trigger("return")
             Regex("""^(off|stop|pause|disable|disabled|switch off|turn off)$""", RegexOption.IGNORE_CASE).matches(w) -> out("", false)
             Regex("""^(on|enable|enabled|resume|switch on|turn on|start)$""", RegexOption.IGNORE_CASE).matches(w) -> out("", true)
             Regex("""^(never|none|no schedule|remove|delete|clear|manual|manually)$""", RegexOption.IGNORE_CASE).matches(w) -> out("", null)
             else -> Cron.fromWords(w)?.let { out(it, true) }
         }
+    }
+
+    private val START_WORDS = Regex("""\b(on start|at start|start ?up|when (you|jav|javy|it|the (pc|computer|phone|device)) (start|starts|boot|boots|turn on|turns on|power on|powers on|wake|wakes)|on boot|at boot|when (i )?(turn|switch|power) on|powered on|launch(es)?)\b""", RegexOption.IGNORE_CASE)
+    private val RETURN_WORDS = Regex("""\b(when i('m| am)? (come|get|am|'m) back|when i return|i return|on return|come back|comes back|back at (my|the) (desk|computer|pc)|after (i've been |i was |being )?(away|idle|inactive)|when i'm back)\b""", RegexOption.IGNORE_CASE)
+
+    private fun autoWords(cron: String, on: String) = when (on) {
+        "start" -> "When Jav starts (the device turns on or Javy opens)"
+        "return" -> "When you come back after ${config.awayMinutes} minutes away"
+        else -> Cron.describe(cron)
     }
 
     /** A workflows.* result for the model and the owner: the schedule in words, the Javs by name. */
@@ -1172,7 +1203,8 @@ class Supervisor(
             (o["auto"] as? JsonObject)?.let { au ->
                 val cron = (au["cron"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
                 val on = (au["enabled"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull == "true"
-                m["runs automatically"] = kotlinx.serialization.json.JsonPrimitive(Cron.describe(cron) + if (on) "" else " (switched off)")
+                val trig = (au["on"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+                m["runs automatically"] = kotlinx.serialization.json.JsonPrimitive(autoWords(cron, trig) + if (on) "" else " (switched off)")
                 m.remove("auto")
             }
             (o["devices"] as? kotlinx.serialization.json.JsonArray)?.let { d ->
@@ -1198,15 +1230,32 @@ class Supervisor(
     @Volatile private var scheduleChecked = 0L
 
     /** Every minute: the workflows due now that list this Jav run, each as a request of its own (source "schedule"). */
+    /** "start" workflows ran (once per run of the brain); the owner was away (idle ≥ awayMinutes) at the last check. */
+    @Volatile private var startFired = false
+    @Volatile private var away = false
+
+    /** True once when the owner is back at this device after [BrainConfig.awayMinutes] or more without input. */
+    private suspend fun ownerReturned(now: Long): Boolean {
+        val at = runCatching { withTimeoutOrNull(1_000) { lastInput?.invoke() } }.getOrNull() ?: return false
+        val idle = now - at
+        if (idle >= config.awayMinutes * 60_000L) { away = true; return false }
+        if (away && idle < 60_000) { away = false; log(LogLevel.INFO, "the owner is back"); return true }
+        return false
+    }
+
     private suspend fun scheduleTick(now: Long) {
+        val back = ownerReturned(now)
         val minute = now / 60_000
-        if (minute <= scheduleChecked) return
-        scheduleChecked = minute
+        val timeDue = minute > scheduleChecked
+        if (!timeDue && !back && startFired) return
+        if (timeDue) scheduleChecked = minute
         val me = selfUuid() ?: return
         val g = gateway() ?: return
         val dev = _devices.value.firstOrNull { it.connected && "workflows.list" in it.actions } ?: return
         val r = kotlinx.coroutines.withTimeoutOrNull(15_000) { runCatching { g.control(dev.uuid, "workflows.list", JsonObject(emptyMap())) }.getOrNull() } ?: return
         if (!r.ok) return
+        val starting = !startFired
+        startFired = true
         val fields = cronFields(now)
         for (w in (r.data?.get("workflows") as? kotlinx.serialization.json.JsonArray).orEmpty()) {
             val o = w as? JsonObject ?: continue
@@ -1216,8 +1265,10 @@ class Supervisor(
             val ids = (o["devices"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }.orEmpty()
             if (me !in ids) continue
             val cron = (au["cron"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
-            if (!Cron.matches(cron, fields)) continue
-            log(LogLevel.INFO, "scheduled workflow \"$name\" (${Cron.describe(cron)})")
+            val on = (au["on"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+            val due = when (on) { "start" -> starting; "return" -> back; else -> timeDue && Cron.matches(cron, fields) }
+            if (!due) continue
+            log(LogLevel.INFO, "scheduled workflow \"$name\" (${autoWords(cron, on)})")
             inbox.trySend(Utterance(null, "Run the workflow $name", "schedule", null, null, config.deviceId, from = name).also { it.final.complete(null) })
         }
     }
@@ -2172,7 +2223,7 @@ class Supervisor(
     private suspend fun workflowAsked(text: String, exact: String? = null): Decision? {
         val said = exact ?: run {
             // "Run X automatically every weekday at 8" sets its schedule (the model: workflows.schedule), it doesn't run it now.
-            if (SCHEDULE_WORDS.containsMatchIn(text)) return null
+            if (SCHEDULE_WORDS.containsMatchIn(text) || START_WORDS.containsMatchIn(text) || RETURN_WORDS.containsMatchIn(text)) return null
             val m = RUN_WORKFLOW.find(text) ?: return null
             (m.groups["a"]?.value ?: m.groups["b"]?.value).orEmpty()
                 .replace(Regex("""\b(please|now|again|for me|jav|javy|jamey|jamie|jay)\b""", RegexOption.IGNORE_CASE), " ").trim()

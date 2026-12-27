@@ -88,6 +88,9 @@ data class BrainConfig(
     val searchUrl: String = "",
     /** Free the language model after this many idle minutes (reloaded on the next request). 0 = keep it loaded. */
     val unloadAfterMin: Int = 0,
+    /** Away this long (no mouse, keyboard or touch on this device) and then back = "the owner returned": the workflows set
+     *  to run on return run, and Jav offers a recap of what came in (owner). */
+    val awayMinutes: Int = 30,
     /**
      * Talking while Jav works (thinks, acts or speaks): "keyword" = only after the wake word (owner's default),
      * "anytime" = any words stop the voice and join the request, "add" = words go to the running request as more

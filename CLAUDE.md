@@ -344,3 +344,12 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   (local time, once per minute) and queues the due workflows listing its own uuid as a turn of source "schedule"
   (`scheduleTick`). A workflow with devices runs by hand only on those Javs (else "I don't run X here…"). "Run X
   automatically every …" (SCHEDULE_WORDS) is never the direct run.
+  Triggers instead of a time (owner): `on: "start"` (once, the first check after the brain starts: device on / Javy opened)
+  and `on: "return"` (the owner back after `awayMinutes`, default 30, without input on this device: `lastInput`).
+- **Pictures from pages** (owner: "it failed to just read the pictures from the <img> tag", "why go to other sites"): DuckDuckGo's
+  image API now answers with a JS challenge (also refused headless, like Bing), so when a picture search gives < 4, the
+  top result pages' pictures are used (`picturesFromPages`), then Wikipedia's. `web.read` gives a page's pictures too
+  (`WebSearch.pagePictures`: <img> src / data-src / largest srcset, og:image, picture links in the page's code such as
+  Pinterest's JSON; icons and logos dropped; size variants folded to the largest); with picture words a page with < 3
+  goes through the headless browser (Cloudflare walls, script-built galleries). They become `lastPictures` (save with
+  url=pictures) and the row of circles in Javy.

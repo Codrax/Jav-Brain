@@ -1,6 +1,7 @@
 package jav.brain
 
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.async
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
@@ -78,7 +79,7 @@ class WebSearch(private val config: () -> BrainConfig) {
                         ImageHit(it["title"]?.jsonPrimitive?.contentOrNull ?: "", it["thumbnail"]?.jsonPrimitive?.contentOrNull ?: full,
                             full, it["url"]?.jsonPrimitive?.contentOrNull ?: "")
                     }.ifEmpty { error("none") }
-                }.getOrElse { wiki() }
+                }.getOrElse { log("DuckDuckGo images refused (${it.message}): none from it"); emptyList() }
             }
         }.getOrDefault(emptyList()).filter { it.thumb.startsWith("http") }.distinctBy { it.thumb }.take(limit)
     }
@@ -145,8 +146,35 @@ class WebSearch(private val config: () -> BrainConfig) {
      * readers). Sites that still refuse give their summary if the page has one, else an error that tells the model
      * to read another result or answer from the snippets.
      */
-    suspend fun read(url: String, max: Int = 3000): String {
+    suspend fun read(url: String, max: Int = 3000): String = readPage(url, max).text
+
+    /** A page read: its text and the pictures on it. */
+    class Page(val text: String, val pictures: List<ImageHit>)
+
+    /**
+     * [read] with the page's pictures (owner: "it failed to just read the pictures from the <img> tag"). With
+     * [wantPictures] a page whose plain HTML has fewer than 3 goes through the headless browser too (pictures built by
+     * script; Cloudflare checks), and Wikipedia's article (read through its API) has its HTML fetched for them.
+     */
+    suspend fun readPage(url: String, max: Int = 3000, wantPictures: Boolean = false): Page {
         val u = url.trim()
+        var pics: List<ImageHit> = emptyList()
+        var plainHtml: String? = null
+        val text = try { readText(u, max) { html -> plainHtml = plainHtml ?: html; if (pics.size < 3) pagePictures(html, u).let { if (it.size > pics.size) pics = it } } }
+            catch (e: Exception) { if (!wantPictures) throw e; null }
+        if (wantPictures && pics.size < 3) {
+            if (plainHtml == null) runCatching { fetchPage(u) }.getOrNull()?.takeIf { it.first in 200..299 }?.let { (_, b) ->
+                plainHtml = b; pagePictures(b, u).let { if (it.size > pics.size) pics = it } }
+            if (pics.size < 3) renderer?.let { render ->
+                runCatching { render(u) }.getOrNull()?.let { h -> pagePictures(h, u).let { if (it.size > pics.size) pics = it } }
+            }
+        }
+        if (text == null && pics.isEmpty()) readText(u, max) {}   // the reason, as before
+        log("read $u: ${pics.size} pictures")
+        return Page(text ?: "(the page's text couldn't be read; its pictures could)", pics)
+    }
+
+    private suspend fun readText(u: String, max: Int, seen: (String) -> Unit): String {
         require(u.startsWith("https://") || u.startsWith("http://")) { "not a web address: $u" }
         val host = u.substringAfter("://").substringBefore('/').substringBefore(':').lowercase()
         runCatching { wikipediaPage(u, host) }.getOrNull()?.let { return it.take(max) }
@@ -158,6 +186,7 @@ class WebSearch(private val config: () -> BrainConfig) {
             val files = fileLinks(html, u)
             return if (files.isEmpty()) text0 else text0.take(max - 900).trimEnd() + "\nDownload links on this page: " + files.joinToString(" ; ")
         }
+        if (status in 200..299) seen(body)
         val text = if (status in 200..299) withFiles(body, Html.article(body)) else ""
         val wall = status == 0 || status in setOf(202, 401, 403, 429, 503) || Regex("(?i)captcha|just a moment\\.\\.\\.|enable javascript|are you a robot|access denied").containsMatchIn(body.take(20_000)) && text.length < 600
         // Text but no file links on a page about downloads (owner's Fabric installer page: its button is built by script).
@@ -169,6 +198,7 @@ class WebSearch(private val config: () -> BrainConfig) {
         renderer?.let { render ->
             val html = runCatching { render(u) }.onFailure { log("headless $u: ${it.message}") }.getOrNull()
             if (!html.isNullOrBlank()) {
+                seen(html)
                 val t = withFiles(html, Html.article(html))
                 if (t.length >= 200) return t.take(max)
             }
@@ -224,6 +254,62 @@ class WebSearch(private val config: () -> BrainConfig) {
         val plain = html.replace("&quot;", "\"").replace("&#34;", "\"").replace("&amp;", "&").replace("\\/", "/")
         val inCode = FILE_URL.findAll(plain).map { it.value }
         return (hrefs + inCode).filter { it.startsWith("http") }.distinct().take(8).toList()
+    }
+
+    private val IMG_TAG = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val ATTR = Regex("""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+    private val OG_IMAGE = Regex("""<meta[^>]+(?:property|name)\s*=\s*["'](?:og:image|twitter:image)(?::src)?["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val IMG_URL = Regex("""https?://[^\s"'<>()\\]+?\.(?:jpe?g|png|webp|avif)(?:\?[^\s"'<>\\]*)?(?=["'<>\s\\),]|$)""", RegexOption.IGNORE_CASE)
+    private val NOT_A_PICTURE = Regex("""(?i)(icon|logo|sprite|favicon|avatar|emoji|badge|placeholder|blank|spacer|pixel|1x1|/rp/|captcha|loading|spinner|flag[-_]|button)""")
+
+    /**
+     * The pictures on a page: <img> tags (src, lazy-load data-src…, the largest of srcset), og:image, and picture
+     * addresses in the page's code (Pinterest keeps them in JSON). Icons, logos and tiny ones left out; one per
+     * picture (size variants of Pinterest / Fandom / Wikimedia folded into the largest).
+     */
+    internal fun pagePictures(html: String, base: String, limit: Int = 24): List<ImageHit> {
+        fun abs(x: String): String? = runCatching { java.net.URI(base).resolve(x.trim().replace("&amp;", "&").replace(" ", "%20")).toString() }.getOrNull()?.takeIf { it.startsWith("http") }
+        val found = mutableListOf<Pair<String, String>>()   // url, title
+        for (m in OG_IMAGE.findAll(html)) {
+            val c = ATTR.findAll(m.value).firstOrNull { it.groupValues[1].equals("content", true) }?.let { it.groupValues[2].ifEmpty { it.groupValues[3] } }
+            c?.let(::abs)?.let { found += it to "" }
+        }
+        for (m in IMG_TAG.findAll(html)) {
+            val a = ATTR.findAll(m.value).associate { it.groupValues[1].lowercase() to it.groupValues[2].ifEmpty { it.groupValues[3] } }
+            val w = a["width"]?.toIntOrNull(); val h = a["height"]?.toIntOrNull()
+            if ((w != null && w < 100) || (h != null && h < 100)) continue
+            val set = (a["srcset"] ?: a["data-srcset"])?.split(',')?.mapNotNull { part ->
+                val bits = part.trim().split(Regex("\\s+")); bits.getOrNull(0)?.let { it to (bits.getOrNull(1)?.filter { c -> c.isDigit() }?.toIntOrNull() ?: 1) }
+            }?.maxByOrNull { it.second }?.first
+            val src = listOf(a["data-src"], a["data-original"], a["data-lazy-src"], a["data-image"], set, a["src"])
+                .firstOrNull { !it.isNullOrBlank() && !it.startsWith("data:") } ?: continue
+            abs(src)?.let { found += it to (a["alt"] ?: a["title"] ?: "") }
+        }
+        val plain = html.replace("\\/", "/").replace("\\u002F", "/").replace("&quot;", "\"").replace("&#34;", "\"").replace("&amp;", "&")
+        IMG_URL.findAll(plain).forEach { found += it.value to "" }
+        fun biggest(u: String): String = u
+            .replace(Regex("""(i\.pinimg\.com)/(?:\d+x\d*|originals)/"""), "$1/736x/")
+            .replace(Regex("""(/revision/latest)/(?:scale-to-width-down|scale-to-width|thumbnail|smart|top-crop|zoom-crop)[^?]*"""), "$1")
+            .replace(Regex("""(upload\.wikimedia\.org/.+?)/thumb/(.+?)/\d+px-[^/]+$"""), "$1/$2")
+        fun key(u: String) = biggest(u).substringBefore('?').substringAfter("://").lowercase()
+        val out = LinkedHashMap<String, ImageHit>()
+        for ((u, t) in found) {
+            if (u.endsWith(".svg", true) || NOT_A_PICTURE.containsMatchIn(u.substringAfter("://").substringAfter('/'))) continue
+            val k = key(u)
+            if (k in out) continue
+            val full = biggest(u)
+            val thumb = if ("i.pinimg.com" in full) full.replace("/736x/", "/236x/") else u
+            out[k] = ImageHit(Html.text(t).take(80), thumb, full, base)
+            if (out.size >= limit) break
+        }
+        return out.values.toList()
+    }
+
+    /** Pictures from search results' pages, when the picture search itself refused (DuckDuckGo's image API now asks for a
+     *  browser challenge): the first pages that have some, read at the same time. */
+    suspend fun picturesFromPages(urls: List<String>, limit: Int = 12): List<ImageHit> = kotlinx.coroutines.coroutineScope {
+        urls.take(4).map { u -> async { kotlinx.coroutines.withTimeoutOrNull(20_000) { runCatching { readPage(u, 500, wantPictures = true).pictures }.getOrNull() }.orEmpty() } }
+            .flatMap { it.await() }.distinctBy { it.full }.take(limit)
     }
 
     /** en.wikipedia.org/wiki/Title → the article as plain text (the API, not the page). */

@@ -65,6 +65,23 @@ class WorkflowScheduleTest {
         assertEquals("schedule", b.turns.value.last().source)
     }
 
+    @Test fun startAndReturnTriggers() = runBlocking {
+        val gw = Gw("""{"workflows": [
+            {"name": "Hello", "steps": 1, "devices": ["me"], "auto": {"cron": "", "enabled": true, "on": "start"}},
+            {"name": "Welcome back", "steps": 1, "devices": ["me"], "auto": {"cron": "", "enabled": true, "on": "return"}}]}""")
+        val b = brain(gw, doneLlm)
+        val real0 = System.currentTimeMillis()
+        var lastIn = start - 3_600_000L   // away an hour
+        b.lastInput = { lastIn }
+        b.start()
+        withTimeout(8_000) { while (synchronized(gw.calls) { gw.calls.none { it.startsWith("workflows.run") } }) delay(20) }
+        delay(500)
+        assertEquals(listOf("Hello"), synchronized(gw.calls) { gw.calls.filter { it.startsWith("workflows.run") }.map { it.substringAfter("\"name\":\"").substringBefore("\"") } })
+        lastIn = start + System.currentTimeMillis() - real0   // back now
+        withTimeout(25_000) { while (synchronized(gw.calls) { gw.calls.count { it.startsWith("workflows.run") } } < 2) delay(50) }
+        assertTrue(synchronized(gw.calls) { gw.calls.filter { it.startsWith("workflows.run") }.last() }.contains("Welcome back"))
+    }
+
     @Test fun notThisJavsWorkflow() = runBlocking {
         val gw = Gw("""{"workflows": [{"name": "Phone only", "steps": 1, "devices": ["ph"]}]}""")
         val b = brain(gw, doneLlm)
@@ -89,5 +106,17 @@ class WorkflowScheduleTest {
         assertTrue("[\"me\",\"ph\"]" in dv, dv)
         // The model reads the schedule in words, not cron.
         assertTrue(llm.prompts.any { p -> p.messages.any { "Every weekday at 08:00" in it.content } })
+    }
+
+    @Test fun triggerWords() = runBlocking {
+        val gw = Gw("""{"workflows": []}""")
+        var n = 0
+        val llm = FakeLlm { if (n++ == 0) """{"addressed": true, "say": "", "then": "continue", "actions": [{"device": "workflows", "action": "workflows.schedule", "args": {"name": "Morning", "when": "when I come back to my desk"}}]}"""
+            else """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}""" }
+        val b = brain(gw, llm)
+        b.start(); b.input("Jav, do my morning workflow when I come back to my desk")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        val sch = synchronized(gw.calls) { gw.calls.first { it.startsWith("workflows.schedule") } }
+        assertTrue("\"on\":\"return\"" in sch, sch)
     }
 }
