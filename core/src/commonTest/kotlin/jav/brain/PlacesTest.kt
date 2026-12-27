@@ -100,15 +100,19 @@ class PlacesAskTest {
 
     @kotlin.test.Test fun places() {
         println(listOf("Yo, you device. Look for pizza places nearby.", "Now look for nearby locations for pizza places.", "Look for restaurants near this location",
-            "Which pharmacies are open near me?", "Find me the address of the Polytechnic University of Timisoara", "Is La Pronto open?",
+            "Which pharmacies are open near me?", "Tell me if the nearby Lidl is open", "Find the nearest pharmacy", "Find me the address of the Polytechnic University of Timisoara", "Is La Pronto open?",
             "What are pizza places that are open nearby", "pizza near Piata Victoriei").map { it + " → " + ask(it) }.joinToString("\n"))
-        kotlin.test.assertEquals("""places.search {"query":"pizza","near":""}""", ask("Yo, you device. Look for pizza places nearby."))
-        kotlin.test.assertEquals("""places.search {"query":"pizza","near":""}""", ask("Now look for nearby locations for pizza places."))
-        kotlin.test.assertEquals("""places.search {"query":"restaurant","near":""}""", ask("Look for restaurants near this location"))
-        kotlin.test.assertEquals("""places.search {"query":"pharmacy","near":"","open":"true"}""", ask("Which pharmacies are open near me?"))
+        kotlin.test.assertEquals("""places.search {"query":"pizza","near":"","within":"nearby"}""", ask("Yo, you device. Look for pizza places nearby."))
+        kotlin.test.assertEquals("""places.search {"query":"pizza","near":"","within":"nearby"}""", ask("Now look for nearby locations for pizza places."))
+        kotlin.test.assertEquals("""places.search {"query":"restaurant","near":"","within":"nearby"}""", ask("Look for restaurants near this location"))
+        kotlin.test.assertEquals("""places.search {"query":"pharmacy","near":"","within":"nearby","open":"true"}""", ask("Which pharmacies are open near me?"))
         kotlin.test.assertEquals("""places.search {"query":"Polytechnic University of Timisoara","near":""}""", ask("Find me the address of the Polytechnic University of Timisoara"))
         kotlin.test.assertEquals("""places.info {"name":"La Pronto"}""", ask("Is La Pronto open?"))
-        kotlin.test.assertEquals("""places.search {"query":"pizza","near":"Piata Victoriei"}""", ask("pizza near Piata Victoriei"))
+        kotlin.test.assertEquals("""places.search {"query":"pizza","near":"Piata Victoriei","within":"nearby"}""", ask("pizza near Piata Victoriei"))
+        kotlin.test.assertEquals("""places.search {"query":"lidl","near":"","within":"nearby"}""", ask("Tell me if the nearby Lidl is open"))
+        kotlin.test.assertEquals("""places.search {"query":"lidl","near":"","within":"nearest"}""", ask("Is the nearest Lidl open?"))
+        kotlin.test.assertEquals("""places.search {"query":"pharmacy","near":"","within":"nearest"}""", ask("Find the nearest pharmacy"))
+        kotlin.test.assertEquals("""places.search {"query":"supermarket","near":"","within":"nearby"}""", ask("supermarkets in the area"))
         kotlin.test.assertEquals(null, ask("Search the web for the best pizza recipes"))
         kotlin.test.assertEquals(null, ask("Is the door open?"))
         kotlin.test.assertEquals(null, ask("What's the weather tomorrow?"))

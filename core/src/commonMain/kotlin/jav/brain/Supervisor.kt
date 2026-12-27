@@ -1159,11 +1159,11 @@ class Supervisor(
                 val known = lastPlaces.firstOrNull { searchKey(it.name) == searchKey(name) }
                     ?: lastPlaces.firstOrNull { searchKey(it.name).contains(searchKey(name)) || searchKey(name).contains(searchKey(it.name)) }
                 if (known != null) Places.Found(listOf(known), near = "")
-                else { val (lat, lon, near) = ownerPoint(""); places.search(name, lat, lon, near, false).let { f -> f.copy(places = f.places.take(1)) } }
+                else { val (lat, lon, near) = ownerPoint(""); places.search(name, lat, lon, near, false, placeScope(arg("within"))).let { f -> f.copy(places = f.places.take(1)) } }
             } else {
                 val near = arg("near")
                 val (lat, lon, where) = if (near.lowercase() in setOf("anywhere", "everywhere", "world")) Triple(null, null, "") else ownerPoint(near)
-                places.search(arg("query"), lat, lon, where, arg("open").lowercase() in setOf("true", "yes", "1"))
+                places.search(arg("query"), lat, lon, where, arg("open").lowercase() in setOf("true", "yes", "1"), placeScope(arg("within")))
             }
             if (found.places.isNotEmpty()) lastPlaces = found.places
             log(LogLevel.INFO, "${a.action}: ${found.places.size} places" + (found.near.takeIf { it.isNotBlank() }?.let { " near $it" } ?: ""))
@@ -3294,14 +3294,30 @@ class Supervisor(
      * "restaurants near this location", "find me the address of the Polytechnic University", "is La Pronto open?".
      */
     @Volatile private var placesGuarded: String? = null
+    /** How far a search may go (Places.search within): what the model or the guard set, else the owner's words. */
+    private fun placeScope(given: String): String = given.lowercase().takeIf { it in setOf("nearby", "nearest", "any") }?.let { if (it == "any") "" else it }
+        ?: when { NEAREST_WORDS.containsMatchIn(heardTextNow) -> "nearest"; NEARBY_ASK.containsMatchIn(heardTextNow) -> "nearby"; else -> "" }
+    private val NEAREST_WORDS = Regex("""\b(nearest|closest)\b""", RegexOption.IGNORE_CASE)
+    // "Tell me if the nearby Lidl is open", "check whether La Pronto is still open".
+    private val IF_OPEN = Regex("""^(?:tell me|let me know|check|see|find out|do you know)?\s*(?:if|whether)\s+(?:the\s+)?(.{2,60}?)\s+(?:is|are)\s+(?:still\s+|currently\s+)?open\b.*$""", RegexOption.IGNORE_CASE)
     internal fun placesAsked(heard: String): PlannedAction? {
         val t = heard.trim().trimEnd('.', '?', '!')
         if (NOT_PLACES.containsMatchIn(t)) return null
         fun search(q: String, near: String = "") = PlannedAction(self.name, "places.search", buildJsonObject {
             put("query", JsonPrimitive(q)); put("near", JsonPrimitive(near))
+            when { NEAREST_WORDS.containsMatchIn(t) -> put("within", JsonPrimitive("nearest")); NEARBY_ASK.containsMatchIn(t) || near.isNotEmpty() -> put("within", JsonPrimitive("nearby")) }
             if (OPEN_NOW.containsMatchIn(t)) put("open", JsonPrimitive("true")) })
         ADDRESS_OF.find(t)?.let { m -> return search(m.groupValues[1].trim()) }
-        IS_OPEN.find(t)?.let { m -> val n = m.groupValues[1].trim().removePrefix("the ").trim()
+        // "Is the nearby X open" / "tell me if the nearest X is open": the closest X around, with its hours (not only open ones).
+        (IF_OPEN.find(t) ?: IS_OPEN.find(t))?.let { m ->
+            val n = m.groupValues[1].trim()
+            if (NEARBY_ASK.containsMatchIn(n) || NEAREST_WORDS.containsMatchIn(n)) {
+                val q = Places.term(n.replace(NEARBY_ASK, " "))
+                if (q.isNotBlank()) return PlannedAction(self.name, "places.search", buildJsonObject {
+                    put("query", JsonPrimitive(q)); put("near", JsonPrimitive("")); put("within", JsonPrimitive(if (NEAREST_WORDS.containsMatchIn(n)) "nearest" else "nearby")) })
+            }
+        }
+        (IF_OPEN.find(t) ?: IS_OPEN.find(t))?.let { m -> val n = m.groupValues[1].trim().removePrefix("the ").trim()
             // A place's name (names are written with capitals: "Is La Pronto open?"), not "is the door / it open".
             if (n.split(' ').size <= 6 && n.any { it.isUpperCase() || it.isDigit() } && !Regex("""\b(it|that|this|the (door|window|file|app|browser)|my)\b""", RegexOption.IGNORE_CASE).matches(n))
                 return PlannedAction(self.name, "places.info", buildJsonObject { put("name", JsonPrimitive(n)) }) }
@@ -3321,7 +3337,7 @@ class Supervisor(
     private val NEAR_SELF = Regex("""(?i)(me|here|us|by|this (location|place)|my (location|place|house|home)|where i am)""")
     private val FIND_WORDS = Regex("""\b(find( me)?|look(ing)? for|search( for)?|show me|what are( the)?|which|where are( the)?|where can i (find|get|eat)|any|list)\b""", RegexOption.IGNORE_CASE)
     private val PLACE_KINDS = Regex("""\b(places?|restaurants?|caf(e|é)s?|coffee shops?|bars?|pubs?|shops?|stores?|pharmac(y|ies)|hotels?|pizzerias?|pizza|supermarkets?|groceries|banks?|atms?|parks?|museums?|(gas|petrol|fuel) stations?|hospitals?|clinics?|dentists?|bakery|bakeries|gyms?|cinemas?|parking|bus stops?|train stations?|libraries|library|post offices?|schools?|universit(y|ies)|kebab|burgers?|sushi|food)\b""", RegexOption.IGNORE_CASE)
-    private val NEARBY_ASK = Regex("""\b(near\s*(by|me|here|us)|near (this|my) (location|place)|around (me|here)|close to me|closest|nearest|in my area|walking distance)\b""", RegexOption.IGNORE_CASE)
+    private val NEARBY_ASK = Regex("""\b(near\s*(by|me|here|us)|near (this|my) (location|place)|around (me|here)|close to me|close by|closest|nearest|in (my|the|this) (area|neighbou?rhood)|around the area|walking distance)\b""", RegexOption.IGNORE_CASE)
     private val OPEN_NOW = Regex("""\b(open now|(that|which) are open|are open|currently open|still open|open right now|open (near|around|nearby|close))\b""", RegexOption.IGNORE_CASE)
     /** Outcome keys for the apps only (pictures, sites, values to copy, the weather icon, the map), never the model's. */
     private val UI_ONLY = setOf("images", "sites", "copy", "weather", "places")

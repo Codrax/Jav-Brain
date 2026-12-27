@@ -471,3 +471,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   checkemail, sendmessage, checksms, sendsms, call, recordstart / status / stop, transcribe, tell, lock, sleep, poweroff, usage, url,
   clipboard, music, openapp, screenshot. `BrainConfig.fastTasks` (id → on); missing = `Supervisor.fastDefault` (the host: Javy on
   phones and low-end PCs). No device for it → the model. FastTasksTest.
+- **Search range** (owner: "it keeps finding things like 300 km away … nearby and in the area should limit the search radius … find the
+  nearest = a few, not too far, sorted by closest"): places.search `within`: "nearby" (nearby / in the area / near X: at most 5 km,
+  the name search bounded to that box, anything further dropped), "nearest" (nearest / closest: 1.5 → 30 km, the closest 5), "" (a
+  named place anywhere, nearest first). Set by the guard, the model, or read from the owner's words (`placeScope`). "Tell me if the
+  nearby X is open" = the nearby X's with their hours. Overpass 429 / 5xx → the same query on overpass.private.coffee.

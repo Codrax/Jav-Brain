@@ -60,9 +60,15 @@ class Places(private val clock: () -> Long) {
 
     private suspend fun get(url: String): String {
         // Nominatim and Overpass ask for a client that names itself (their usage policies).
-        val r = http.get(url) { header("User-Agent", "Jav/0.1 (local voice assistant)"); header("Accept", "application/json") }
-        val body = r.bodyAsText()
-        if (r.status.value !in 200..299) throw IllegalStateException("OpenStreetMap answered ${r.status.value}: ${body.take(160)}")
+        suspend fun once(u: String): Pair<Int, String> {
+            val r = http.get(u) { header("User-Agent", "Jav/0.1 (local voice assistant)"); header("Accept", "application/json") }
+            return r.status.value to r.bodyAsText()
+        }
+        var (code, body) = try { once(url) } catch (e: Exception) { if (!url.startsWith(OVERPASS)) throw e; 0 to (e.message ?: "") }
+        // The main Overpass server rate-limits (429 after a few quick searches) or times out: the same query on a mirror.
+        if (url.startsWith(OVERPASS) && code !in 200..299 && (code == 0 || code == 429 || code >= 500))
+            once(OVERPASS_MIRROR + url.removePrefix(OVERPASS)).let { code = it.first; body = it.second }
+        if (code !in 200..299) throw IllegalStateException("OpenStreetMap answered $code: ${body.take(160)}")
         return body
     }
 
@@ -78,19 +84,30 @@ class Places(private val clock: () -> Long) {
      * [query]: what (pizza, pharmacy, a coffee shop) or a place's name; around [lat] / [lon] when given (nearby, widening
      * 1.5 → 5 → 15 km), else by name anywhere. [openOnly]: only the ones open now (all of them when none is).
      */
-    suspend fun search(query: String, lat: Double?, lon: Double?, near: String, openOnly: Boolean): Found {
+    /**
+     * [within] (owner: "it keeps finding things like 300 km away … nearby and in the area should limit the search radius; find the
+     * nearest = a few, not too far away, sorted by closest"): "nearby" = at most [NEARBY_M] around the point, nothing further;
+     * "nearest" = growing circles up to [NEAREST_M], the closest few; "" = any distance (a place by its name), nearest first.
+     */
+    suspend fun search(query: String, lat: Double?, lon: Double?, near: String, openOnly: Boolean, within: String = ""): Found {
         val term = term(query)
         if (term.isBlank()) throw IllegalStateException("what kind of place, or which one?")
+        val point = lat != null && lon != null
+        val cap = when (within) { "nearby" -> NEARBY_M; "nearest" -> NEAREST_M; else -> null }.takeIf { point }
         var found = emptyList<Place>()
-        if (lat != null && lon != null) {
-            for (r in listOf(1_500, 5_000, 15_000)) {
-                found = runCatching { around(term, lat, lon, r) }.getOrElse { if (r == 15_000) throw it else emptyList() }
+        if (point) {
+            val radii = when (within) { "nearby" -> listOf(1_500, NEARBY_M); "nearest" -> listOf(1_500, 5_000, 15_000, NEAREST_M); else -> listOf(1_500, 5_000, 15_000) }
+            for (r in radii) {
+                found = runCatching { around(term, lat!!, lon!!, r) }.getOrElse { if (r == radii.last()) throw it else emptyList() }
                 if (found.size >= 3 || (found.isNotEmpty() && r >= 5_000)) break
             }
-            if (found.isEmpty()) found = byName(query, lat, lon)
-        } else found = byName(query, null, null)
-        if (found.isEmpty()) return Found(emptyList(), lat, lon, near, "nothing called or like \"$query\" found" + if (near.isNotBlank()) " near $near" else "")
-        val sorted = found.sortedWith(compareBy({ it.distanceM ?: Int.MAX_VALUE }, { it.name })).take(20)
+            // By name: inside the circle only when one was asked for (a box of the cap's size, bounded).
+            if (found.isEmpty()) found = byName(query, lat, lon, cap)
+        } else found = byName(query, null, null, null)
+        if (cap != null) found = found.filter { (it.distanceM ?: Int.MAX_VALUE) <= cap }
+        if (found.isEmpty()) return Found(emptyList(), lat, lon, near, "nothing called or like \"$query\" found" +
+            (if (cap != null) " within ${distanceText(cap)}" else "") + if (near.isNotBlank()) " of $near" else "")
+        val sorted = found.sortedWith(compareBy({ it.distanceM ?: Int.MAX_VALUE }, { it.name })).take(if (within == "nearest") 5 else 20)
         if (!openOnly) return Found(sorted, lat, lon, near)
         val open = sorted.filter { it.open == true }
         return if (open.isNotEmpty()) Found(open, lat, lon, near)
@@ -125,9 +142,11 @@ class Places(private val clock: () -> Long) {
     }
 
     /** Nominatim: a place by name, nearer ones first when a point is known. */
-    private suspend fun byName(query: String, lat: Double?, lon: Double?): List<Place> {
-        val box = if (lat != null && lon != null) "&viewbox=${lon - 0.3},${lat + 0.3},${lon + 0.3},${lat - 0.3}" else ""
-        val a = BrainJson.parseToJsonElement(get(NOMINATIM + "?format=jsonv2&limit=8&addressdetails=1&extratags=1$box&q=" + query.trim().encodeURLParameter())) as? JsonArray
+    private suspend fun byName(query: String, lat: Double?, lon: Double?, capM: Int?): List<Place> {
+        // ~111 km a degree: a box of the cap around the point, bounded (only inside it) when there is a cap.
+        val d = if (capM != null) capM / 111_000.0 else 0.3
+        val box = if (lat != null && lon != null) "&viewbox=${lon - d},${lat + d},${lon + d},${lat - d}" + (if (capM != null) "&bounded=1" else "") else ""
+        val a = BrainJson.parseToJsonElement(get(NOMINATIM + "?format=jsonv2&limit=8&addressdetails=1&extratags=1$box&q=" + term(query).ifBlank { query.trim() }.encodeURLParameter())) as? JsonArray
         if (a.isNullOrEmpty()) return photon(query, lat, lon)
         return a.orEmpty().mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
@@ -196,8 +215,12 @@ class Places(private val clock: () -> Long) {
     }
 
     companion object {
+        /** "Nearby" / "in the area": this far at most. "The nearest": up to this. */
+        const val NEARBY_M = 5_000
+        const val NEAREST_M = 30_000
         private const val NOMINATIM = "https://nominatim.openstreetmap.org/search"
         private const val OVERPASS = "https://overpass-api.de/api/interpreter"
+        private const val OVERPASS_MIRROR = "https://overpass.private.coffee/api/interpreter"
         private const val PHOTON = "https://photon.komoot.io/api/"
 
         /** Metres between two points (haversine). */
@@ -219,7 +242,9 @@ class Places(private val clock: () -> Long) {
             var t = " " + q.lowercase().replace(Regex("[?!.,]"), " ") + " "
             for (w in listOf("that are open", "which are open", "open now", "currently open", "right now", "near me", "near here", "nearby",
                     "around me", "around here", "close to me", "closest", "nearest", "near", "around", "in the area", "places", "place", "spots",
-                    "spot", "some", "any", "good", "best", "the", "a", "an", "find", "me", "open", "are", "is", "there", "what", "where"))
+                    "spot", "some", "any", "good", "best", "the", "a", "an", "find", "me", "open", "are", "is", "there", "what", "where",
+                    "tell", "if", "whether", "let", "know", "check", "see", "currently", "still", "today", "now", "in", "area", "my", "us", "by",
+                    "this", "location", "here", "close", "one", "ones", "few", "couple", "of", "please", "show", "look", "for", "search", "can", "you"))
                 t = t.replace(Regex("\\s${Regex.escape(w)}(?=\\s)"), " ")
             t = t.trim().replace(Regex("\\s+"), " ")
             fun single(w: String) = when {
