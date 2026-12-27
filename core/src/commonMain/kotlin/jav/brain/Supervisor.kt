@@ -91,7 +91,7 @@ class Supervisor(
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
         listOf("conversation", "math", "units", "random", "time") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
         listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until", "jobs.list") + (if (network() != null) listOf("notifications.check") else emptyList()) + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
-            (if (llm.canSee) listOf("screen.look") else emptyList()) + (if (localKnowledge != null) listOf("knowledge.remember", "knowledge.forget") else emptyList()) + appActions.keys)
+            (if (llm.canSee) listOf("screen.look", "picture.look") else emptyList()) + (if (localKnowledge != null) listOf("knowledge.remember", "knowledge.forget") else emptyList()) + appActions.keys)
     /** Memory and personality on this device (owner: no proxy set → still remember, locally). Javy's Customize edits it. */
     val localKnowledge: WritableKnowledge? get() = knowledge as? WritableKnowledge
     /** This Jav as a device (its own actions: math.calc, weather.get, time.wait…), for the app's workflow editor. */
@@ -873,6 +873,67 @@ class Supervisor(
         } catch (e: Exception) { ActionOutcome(self.name, "screen.look", false, error = e.message ?: "failed") }
     }
 
+    /** filesystem.read of a PDF (owner: "read PDFs"): its text instead of the bytes. */
+    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+    private fun pdfRead(r: ActionOutcome): ActionOutcome {
+        val b64 = jstr(r.data?.get("base64")) ?: return r
+        if (!b64.startsWith("JVBERi0")) return r   // "%PDF-"
+        val text = runCatching { pdfText(kotlin.io.encoding.Base64.decode(b64)) }.getOrNull()
+        log(LogLevel.INFO, "PDF: ${text?.length ?: 0} characters of text")
+        return r.copy(data = buildJsonObject {
+            r.data?.get("path")?.let { put("path", it) }; r.data?.get("size")?.let { put("size", it) }
+            put("pdf text", kotlinx.serialization.json.JsonPrimitive(text?.take(12_000) ?: "(no text in this PDF: scanned pages or pictures only)"))
+            if ((text?.length ?: 0) > 12_000) put("note", kotlinx.serialization.json.JsonPrimitive("only the first 12000 of ${text!!.length} characters"))
+        })
+    }
+
+    /**
+     * picture.look {path, question} (owner: "I just told it to analyse a picture and it told me it can't"): a picture file
+     * on the device the owner is on, a web link, or the last search's pictures (picture:N), shown to the model's vision
+     * part (Llm.see). A PDF given here is read as text.
+     */
+    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+    private suspend fun lookAtPicture(args: JsonObject): ActionOutcome {
+        fun no(e: String) = ActionOutcome(self.name, "picture.look", false, error = e)
+        val raw = jstr(args["path"])?.trim()?.trim('"').orEmpty().ifEmpty { jstr(args["url"])?.trim().orEmpty() }
+        val question = jstr(args["question"])?.trim().orEmpty().ifEmpty { "Describe this picture." }
+        val pic = Regex("""^pictures?(?::(\d+))?$""", RegexOption.IGNORE_CASE).find(raw)
+        val bytes: ByteArray
+        val what: String
+        try {
+            when {
+                pic != null -> {
+                    val n = pic.groupValues[1].toIntOrNull() ?: 1
+                    val hit = lastPictures.getOrNull(n - 1) ?: return no(if (lastPictures.isEmpty()) "no pictures from a search yet" else "there are only ${lastPictures.size} pictures")
+                    bytes = fetchBytes(hit.full.ifBlank { hit.thumb }); what = "picture $n of the search"
+                }
+                raw.startsWith("http://") || raw.startsWith("https://") -> { bytes = fetchBytes(raw); what = raw.substringAfterLast('/').take(60) }
+                raw.isNotEmpty() -> {
+                    val g = gateway() ?: return no("no devices reachable to read the file from")
+                    refreshDevices(force = false)
+                    val target = workflowDevice("", "filesystem.read")
+                    val dev = _devices.value.firstOrNull { it.name.equals(target, true) && it.connected && "filesystem.read" in it.actions }
+                        ?: return no("no device here can read files (filesystem.read)")
+                    val r = g.control(dev.uuid, "filesystem.read", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(raw)); put("maxBytes", kotlinx.serialization.json.JsonPrimitive(20 shl 20)) })
+                    if (!r.ok) return no("couldn't read $raw on ${dev.name}: ${r.error}")
+                    val b64 = jstr(r.data?.get("base64")) ?: return no("$raw is a text file, not a picture: use filesystem.read")
+                    bytes = kotlin.io.encoding.Base64.decode(b64); what = raw.substringAfterLast('/')
+                }
+                else -> return no("which picture? a file's path, a link, or picture:N from a search")
+            }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { return no("couldn't get the picture: ${e.message}") }
+        if (bytes.size > 5 && String(bytes.copyOfRange(0, 5).map { it.toInt().toChar() }.toCharArray()) == "%PDF-") {
+            val text = pdfText(bytes) ?: return no("$what is a PDF with no text in it (scanned pages)")
+            return ActionOutcome(self.name, "picture.look", true, buildJsonObject { put("pdf text", kotlinx.serialization.json.JsonPrimitive(text.take(12_000))) })
+        }
+        if (!llm.canSee) return no("this Jav's model can't see pictures: install its Image model (Settings → Brain → Models)")
+        log(LogLevel.INFO, "looking at $what: $question")
+        return try {
+            val seen = llm.see(bytes, "$question Answer in at most four sentences; quote short visible text exactly.")
+            ActionOutcome(self.name, "picture.look", true, buildJsonObject { put("seen in $what", kotlinx.serialization.json.JsonPrimitive(seen)) })
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { no(e.message ?: "couldn't look at it (JPEG, PNG, GIF and BMP work)") }
+    }
+
     /** Everything each online device can do, the actions the model may not call included (owner: "a very exposed get capabilities"). */
     /** Fills in what a send needs (a contact's email address, the chat) and asks the owner. (fixed action, or why not). */
     private suspend fun prepareSend(a: PlannedAction): Pair<PlannedAction, ActionOutcome?> {
@@ -1014,7 +1075,7 @@ class Supervisor(
      * the owner is asked on this Jav's screen and, on their OK, it's sent again with `_confirmed`.
      */
     private suspend fun act(a: PlannedAction): ActionOutcome =
-        actInner(a).also {
+        actInner(a).let { r -> if (r.ok && a.action == "filesystem.read") pdfRead(r) else r }.also {
             if (it.ok && (a.action == "web.read" || a.action == "web.search")) noteLinks(it)
             if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "download.start")) notePath(it)
         }
@@ -1166,6 +1227,7 @@ class Supervisor(
             })
             if (a.action == "jobs.list") return jobsList()
             if (a.action == "notifications.check") return checkNotifications()
+            if (a.action == "picture.look") return lookAtPicture(a.args)
             if (a.action == "knowledge.remember" || a.action == "knowledge.forget") {
                 val k = localKnowledge ?: return ActionOutcome(self.name, a.action, false, error = "no memory on this device")
                 val text = (a.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
@@ -2089,6 +2151,19 @@ class Supervisor(
             }
             if (fixed != d.actions) d = d.copy(actions = fixed.distinct())
         }
+        // "Analyse / describe this picture" (owner: it kept saying it can't): picture.look on the file just found or saved,
+        // else the search's first picture, when nothing that looks was planned.
+        if (heard != null && llm.canSee && LOOK_ASK.containsMatchIn(heard) && d.actions.none { it.action == "picture.look" || it.action == "screen.look" } &&
+            !Regex("(?i)\\bscreen\\b").containsMatchIn(heard)) {
+            val file = lastPath?.takeIf { clock() - lastPathAt < 15 * 60_000 && Regex("(?i)\\.(jpe?g|png|gif|bmp|webp)$").containsMatchIn(it) }
+            val target = file ?: if (lastPictures.isNotEmpty()) "picture:1" else null
+            if (target != null) {
+                log(LogLevel.WARN, "asked to look at a picture: picture.look $target")
+                d = d.copy(actions = d.actions.filter { it.action !in setOf("launch.app", "launch.open", "browser.open") } +
+                    PlannedAction(self.name, "picture.look", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(target)); put("question", kotlinx.serialization.json.JsonPrimitive(heard)) }),
+                    then = "continue", possible = true, say = d.say.takeIf { it.isNotBlank() && !Regex("(?i)can't|cannot|unable").containsMatchIn(it) } ?: "Looking at it.")
+            }
+        }
         // Made-up file addresses (owner: "it embarrassingly failed … downloading a minecraft server jar": the 4B guessed
         // purpurmc.org paths, 404 twice): a download.start address must come from a page or search it read, or the owner.
         run {
@@ -2335,6 +2410,7 @@ class Supervisor(
     private val MY_NAME = Regex("""\b(my name is|my name's|i'?m called|i am called)\s+([\p{Lu}][\p{L}'-]*(?:\s+[\p{Lu}][\p{L}'-]*)?)""", RegexOption.IGNORE_CASE)
     /** filesystem actions whose result "path" is worth a pill (what was made, saved or listed). */
     private val UNSEEN = "_unseen"
+    private val LOOK_ASK = Regex("""\b(analy[sz]e|describe|look at|what'?s (in|on)|what is (in|on)|tell me (about|what'?s in)|explain|check out)\b.{0,40}\b(picture|image|photo|pic|it|this|that)\b""", RegexOption.IGNORE_CASE)
     private val OPEN_FILE = Regex("""\b(open|show)\b.{0,40}\b(file|folder|directory|picture|photo|image|pdf|document|it|that|this|downloads|documents|pictures|desktop)\b""", RegexOption.IGNORE_CASE)
     private val OPEN_NOUN = Regex("""\b(file|folder|directory|picture|photo|image|pdf|document)\b""", RegexOption.IGNORE_CASE)
     private val OPEN_WITH = Regex("""\b(with|using|in) (?!(the |my |your )?(folder|file manager|downloads|documents|pictures|desktop|it|there|here)\b)[A-Za-z]""", RegexOption.IGNORE_CASE)

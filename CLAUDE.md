@@ -378,3 +378,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   picture, my Downloads…" (OPEN_FILE, not "with / in <app>") turns launch.app into launch.open on the file the last file
   action returned (`lastPath`, 15 min; "open it / that" 3 min) or the folder named (~/Downloads…), and browser.open
   file://… into launch.open on that path. OpenFileTest.
+- **PDFs and pictures** (owner: "read PDFs alongside images", "I told it to analyse a picture and it told me it can't"):
+  `filesystem.read` of a PDF gives its text (`pdfRead` → `PdfText`, jvmShared, JDK only: objects + object streams,
+  FlateDecode, Tj / TJ / ' / ", ToUnicode bfchar / bfrange; scanned pages have none), up to 12 000 characters.
+  `picture.look {path, question}` on "this Jav" (with a vision file, like screen.look): a file on the device the owner is on
+  (filesystem.read), a web link (`fetchBytes`) or picture:N of the last search → `Llm.see`; a PDF there is read as text.
+  Guard: "analyse / describe / look at / what's in the picture / it" with no look planned → picture.look on the picture a
+  file action just returned (`lastPath`), else the search's first. PdfTextTest, OpenFileTest.analyseThePicture.

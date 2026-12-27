@@ -62,7 +62,7 @@ object ActionHints {
     )
 
     val stringArgs: Map<String, List<String>> = mapOf(
-        "launch.app" to listOf("name"), "launch.open" to listOf("path"),
+        "launch.app" to listOf("name"), "launch.open" to listOf("path"), "picture.look" to listOf("path", "question"),
         "knowledge.remember" to listOf("fact"),
         "time.wait" to listOf("seconds"), "time.wait_until" to listOf("condition", "check", "device", "every", "max"),
         "workflows.run" to listOf("name"), "workflows.get" to listOf("name"), "workflows.delete" to listOf("name"),
@@ -143,7 +143,7 @@ object ActionHints {
         "torch.set" to "on",
         "process.run" to "command",
         "process.list" to "-> running programs with pids", "process.kill" to "pid: from process.list (to end a program by name: process.end)",
-        "filesystem.list" to "path", "filesystem.read" to "path", "filesystem.write" to "path, text: REPLACES the whole file with text (to add a line: filesystem.append; to change part of it: filesystem.read, then write it all back changed)",
+        "filesystem.list" to "path", "filesystem.read" to "path (a text file or a PDF: you get its text)", "filesystem.write" to "path, text: REPLACES the whole file with text (to add a line: filesystem.append; to change part of it: filesystem.read, then write it all back changed)",
         "filesystem.stat" to "path", "filesystem.mkdir" to "path", "filesystem.delete" to "path (or paths: a list, for several at once), recursive?: true to delete a folder with what's in it. Only when the owner asks to delete / remove those. The device may ask the owner first",
         "screenshot.take" to "", "screenshot.save" to "take a screenshot and save it -> the file's path",
         "filesystem.move" to "from, to: full paths (~ = home); to may be a folder. Use paths from filesystem.list, never invented ones",
@@ -201,7 +201,8 @@ object ActionHints {
         "download.start" to "url: the file's own address (from web.read's \"Download links\", never a web page or a made-up link), or pictures / picture:N (the last search's pictures); to: a folder, only if the owner names one (else empty: Downloads). Starts it in the background -> done, or its progress (size, speed): then say it's downloading; you'll be told when it ends",
         "download.status" to "id: empty for all -> each download's progress",
         "download.cancel" to "id: empty = the one running",
-        "jobs.list" to "-> what's downloading or running in the background, with its progress (how's the download going?)",
+        "picture.look" to "path: a picture file's full path (from an earlier result, on the device the owner is on), a picture's web link, or picture:N for the last search's pictures; question: what the owner wants to know about it -> what you see in it. For: analyse / describe / look at this picture, photo, image, what's in it. A PDF here gives its text",
+                "jobs.list" to "-> what's downloading or running in the background, with its progress (how's the download going?)",
         "notifications.check" to "-> what came in since the last check (new emails, chat messages…), newest last; then tell the owner briefly, grouped (who wrote, about what). For: check my notifications, give me a recap / summary, what did I miss, anything new",
         "android.viewlists" to "-> the owner's task lists: name, open tasks, which one new tasks go to",
         "android.completetask" to "THE action to mark a task done / completed / finished, or not done again. task: its title as said; done: true = done, false = not done; list: only if named, else empty",
@@ -246,7 +247,7 @@ object ActionHints {
      */
     /** Actions that only read something: their result has to be told to the owner (another step reads it). */
     val reads = setOf(
-        "info.get", "media.info", "contacts.viewcontacts", "contacts.viewlists", "android.viewtasks", "android.viewlists", "download.status", "jobs.list", "notifications.check", "calendar.viewcalendars", "calendar.viewevents", "calendar.viewevent",
+        "info.get", "media.info", "contacts.viewcontacts", "contacts.viewlists", "android.viewtasks", "android.viewlists", "download.status", "jobs.list", "notifications.check", "picture.look", "calendar.viewcalendars", "calendar.viewevents", "calendar.viewevent",
         "tasks.viewtasks", "tasks.viewlists", "email.viewaccounts", "email.viewemails", "email.read", "email.attachments", "message.viewaccounts", "message.viewchats", "message.readchat", "android-message.list", "clipboard.get",
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",
