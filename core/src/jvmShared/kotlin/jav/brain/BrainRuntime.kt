@@ -50,9 +50,15 @@ class BrainRuntime private constructor(
             dataDir.mkdirs()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             lateinit var brain: Supervisor
+            // Things started before the brain exists (the voice socket connects in a few seconds on the phone) log through
+            // this: kept until it's there (owner: "Javy keeps stopping": "lateinit property brain has not been initialized"
+            // from OutputLink's "voice connected").
+            val ready = java.util.concurrent.atomic.AtomicReference<Supervisor?>(null)
+            val early = java.util.concurrent.ConcurrentLinkedQueue<Pair<LogLevel, String>>()
+            fun blog(l: LogLevel, m: String) { val b = ready.get(); if (b != null) b.log(l, m) else early.add(l to m) }
             val link = if (config.capUrl.isNotBlank()) BrainLink(linkDir, "Jav on ${config.deviceId}", config.capUrl) { brain } else null
             val cap = if (config.capUrl.isNotBlank()) CapClient(config.capUrl, config.capPassword, config.capFingerprint, { fp ->
-                brain.log(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run. Pin it: \"capFingerprint\": \"$fp\"")
+                blog(LogLevel.WARN, "proxy certificate not pinned: trusting $fp for this run. Pin it: \"capFingerprint\": \"$fp\"")
             }, brainId = link?.uuid ?: config.deviceId, askTrust = askTrust,
                 deviceKey = { link?.engine?.config?.value?.let { it.uuid to it.key } }) else null
             val cacheFile = File(dataDir, "brain-knowledge.json")
@@ -61,32 +67,34 @@ class BrainRuntime private constructor(
                 { cap }, config.knowledgeTimeoutMs,
                 runCatching { BrainJson.decodeFromString(Knowledge.serializer(), cacheFile.readText()).copy(source = "cache") }.getOrNull(),
                 fallback, { k -> runCatching { cacheFile.writeText(BrainJson.encodeToString(Knowledge.serializer(), k)) } },
-                { brain.log(LogLevel.INFO, it) },
+                { blog(LogLevel.INFO, it) },
             ) else if (cap == null) LocalKnowledge(File(dataDir, "knowledge"), fallback)   // owner: no proxy → memory on this device
             else StaticKnowledge(fallback)
             var server: BrainServer? = null
             // No model / Proxy Offload (owner): nothing loaded here; offload calls another Jav's model through the proxy.
             val llm = when {
                 config.model.kind == "none" -> MissingLlm("no model selected")
-                config.model.offload == "on" -> OffloadLlm({ cap }, { brain.config.model.offloadJavs }, null, System::currentTimeMillis)
-                config.model.offload == "available" -> OffloadLlm({ cap }, { brain.config.model.offloadJavs }, llm0, System::currentTimeMillis)
+                config.model.offload == "on" -> OffloadLlm({ cap }, { (ready.get()?.config ?: config).model.offloadJavs }, null, System::currentTimeMillis)
+                config.model.offload == "available" -> OffloadLlm({ cap }, { (ready.get()?.config ?: config).model.offloadJavs }, llm0, System::currentTimeMillis)
                 else -> llm0
             }
             if (llm !== llm0 && (llm as? OffloadLlm)?.local !== llm0) llm0.close()
             // Jav's voice: a socket kept open (ws://, Jav-Output), or POSTs (http://, older outputs).
             val voice = config.outputUrl.trim()
             val output = MultiOutput(when {
-                voice.startsWith("ws") -> listOf(OutputLink(scope, voice, System::currentTimeMillis, { s, e -> brain.onSpoke(s, e) }, { l, m -> brain.log(l, m) }))
+                voice.startsWith("ws") -> listOf(OutputLink(scope, voice, System::currentTimeMillis, { s, e -> ready.get()?.onSpoke(s, e) }, { l, m -> blog(l, m) }))
                 voice.isNotBlank() -> listOf(HttpOutput(voice))
                 else -> emptyList()
-            }) { brain.log(LogLevel.WARN, it) }
+            }) { blog(LogLevel.WARN, it) }
             val fmt = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH)
-            val devices: DeviceGateway? = if (localDevice != null) WithLocalDevice({ cap }, localDevice) { brain.log(LogLevel.INFO, it) } else cap
+            val devices: DeviceGateway? = if (localDevice != null) WithLocalDevice({ cap }, localDevice) { blog(LogLevel.INFO, it) } else cap
             brain = Supervisor(config, llm, { devices }, knowledge, { server?.sessionControl }, output, System::currentTimeMillis,
                 { LocalDateTime.now().format(fmt) }, FileDigestCache(File(dataDir, "brain-knowledge-digest.json")),
                 { RelativeDates.resolve(it) }, network = { cap }, selfUuid = { link?.uuid })
             brain.lastInput = lastInput
             startupLog.forEach { brain.log(LogLevel.DEBUG, it) }
+            ready.set(brain)
+            while (true) { val (l, m) = early.poll() ?: break; brain.log(l, m) }
             link?.let { l ->
                 brain.log(LogLevel.INFO, "this Jav on the proxy: ${l.uuid} (capability ai)" + if (l.created) ". New: add it to cap.conf:\n" + l.pairing else "")
                 scope.launch { l.engine.logEvents.collect { e -> brain.log(LogLevel.valueOf(e.level.name), "link: ${e.message}") } }

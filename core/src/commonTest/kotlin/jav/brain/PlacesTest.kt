@@ -147,6 +147,9 @@ class FastTasksTest {
         val cases = mapOf(
             "9+10/2" to "calc", "9 + 10 / 2 =" to "calc", "(2+3)*4" to "calc", "calc 2^10" to "calc", "Call Mama" to "call",
             "give Ana a call" to "call", "call mama on my phone" to "call", "Jav, call Mama please" to "call",
+            "Yo, what time is it" to "time", "Yo you device what time is it" to "time", "Hey you Bob, next song" to "music",
+            "hey there buddy, lock the screen" to "lock", "Good morning Jav what's the date" to "time", "ok so um take a screenshot" to "screenshot",
+            "yo yo Javy, pause" to "music", "Hey Bob what time is it" to "time", "what time is it, buddy?" to "time", "Hey open Firefox" to "openapp",
             "Jav, what time is it?" to "time", "WHAT TIME IS IT, JAV???" to "time", "Hey Bob, whats   the time" to "time",
             "what time is it please, Jarvis" to "time", "next song, please!!" to "music", "can you please lock the screen?" to "lock",
             "Take a screenshot... please, Javy" to "screenshot", "what's the time, Alex?" to "time", "what's the date today" to "time", "Hey Jav, what is 15 times 23?" to "calc",

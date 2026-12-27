@@ -51,7 +51,7 @@ class FastTasks internal constructor(private val host: Host) {
         if (text.isBlank()) return null
         // As said, then without symbols (owner: "remove symbols … so it has chances to match"); the first keeps what a
         // calculation, a link or a message's text needs.
-        for (t in listOf(text, plain(text)).distinct()) {
+        for (t in addressed(text).flatMap { listOf(it, plain(it)) }.distinct()) {
             if (t.isBlank()) continue
             for (r in rules) {
                 if (!enabled(r.category)) continue
@@ -476,7 +476,38 @@ class FastTasks internal constructor(private val host: Host) {
         private const val NAMES = """jav jav|jav|javy|jarvis|java|jeff|jay|you device"""
         private val LEAD = Regex("""^(?:(?:hey|hi|hello|ok|okay|yo)\s+)?(?:$NAMES)\b[\s,.!:]*""", RegexOption.IGNORE_CASE)
         // "Hey Bob, …" / "Ok Google: …": a greeting and one name before a comma or colon.
-        private val LEAD_ANY = Regex("""^(?:hey|hi|hello|ok|okay|yo)\s+[\p{L}'-]+\s*[,.!:]\s*""", RegexOption.IGNORE_CASE)
+        private val LEAD_ANY = Regex("""^(?:$GREET)\s+(?:you\s+)?[\p{L}'-]+\s*[,.!:]\s*""", RegexOption.IGNORE_CASE)
+        /** Ways of calling someone (owner: "Hey", "Yo", "Yo you X", "Hey you X", "Hey X", "Yo X", … "there are plenty more"). */
+        private const val GREET = """hey there|hi there|hello there|yo yo|hey hey|good (?:morning|afternoon|evening|night)|excuse me|listen up|""" +
+            """hey|hi|hiya|hello|helo|hallo|howdy|yo|oi|oy|ok|okay|okey|ahoy|sup|wassup|whats up|greetings|alright|all right|right|well|""" +
+            """so|um|umm|uh|uhh|erm|hmm|listen|look|say|dear|attention|ping"""
+        private val GREETING = Regex("""^(?:$GREET)\b[\s,.!:]*""", RegexOption.IGNORE_CASE)
+        private val YOU = Regex("""^you\b[\s,.!:]*""", RegexOption.IGNORE_CASE)
+        private val ONE_WORD = Regex("""^[\p{L}'-]+\b[\s,.!:]*""")
+        // "…, buddy" / "… mate": a way of calling someone at the end.
+        private val TAIL_ADDRESS = Regex("""[\s,]+(?:my )?(?:buddy|bud|bro|brother|dude|man|mate|pal|friend|my friend|boss|chief|sir|madam|ma'am|""" +
+            """assistant|computer|robot|bot|ai|sweetie|darling|honey|babe|there|you)\s*[.!?]*$""", RegexOption.IGNORE_CASE)
+
+        /**
+         * The request with every way of being called taken off the front: greetings ("hey", "yo", "ok", "good morning"…),
+         * "you", and then a name of one or two words ("Yo you device", "Hey Bob"). The whole request has to be one of
+         * the phrasings, so trying "open firefox" as a name only leaves something that never matches.
+         */
+        internal fun addressed(t: String): List<String> {
+            val out = mutableListOf(t)
+            var s = t
+            var greeted = false
+            while (true) { val m = GREETING.find(s) ?: break; if (m.value.isEmpty()) break; s = s.substring(m.range.last + 1); greeted = true }
+            YOU.find(s)?.let { s = s.substring(it.range.last + 1); greeted = true }
+            if (greeted && s.isNotBlank()) out += s.trim()
+            if (greeted) {   // then a name: one word, or two ("you device", "Mister Jav")
+                var n = s
+                repeat(2) { ONE_WORD.find(n)?.let { m -> n = n.substring(m.range.last + 1); if (n.isNotBlank()) out += n.trim() } }
+            }
+            // As written first; then without a "…, buddy" at the end (never in a message being sent: "saying love you").
+            return out.flatMap { listOf(it, if (MESSAGE_BODY.containsMatchIn(it)) it else TAIL_ADDRESS.replace(it, "").trim()) }
+                .filter { it.isNotBlank() }.distinct()
+        }
         // "…, Jav" / "…, Bob" at the end: a name called (one capitalised word, or one of Jav's names).
         private val TAIL_NAME = Regex("""\s*,\s*\p{Lu}[\p{Ll}'-]*\s*[.!?]*$""")   // case-sensitive: a capital = a name
         // …but not the end of a message being sent ("text Mom saying see you, Bob").
