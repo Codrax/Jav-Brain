@@ -1092,7 +1092,7 @@ class Supervisor(
     private suspend fun act(a: PlannedAction): ActionOutcome =
         actInner(a).let { r -> if (r.ok && a.action == "filesystem.read") pdfRead(r) else r }.also {
             if (it.ok && (a.action == "web.read" || a.action == "web.search")) noteLinks(it)
-            if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "download.start" || a.action == "voice.stop" || a.action == "voice.record")) notePath(it)
+            if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "message.saveattachments" || a.action == "download.start" || a.action == "voice.stop" || a.action == "voice.record")) notePath(it)
             if (it.ok && a.action in READS_TEXT) noteRead(it)
         }
 
@@ -1320,7 +1320,7 @@ class Supervisor(
             ActionOutcome(dev.name, a.action, false, error = e.message)
         }.copy(device = dev.name)
         log(if (r.ok) LogLevel.INFO else LogLevel.WARN, "${dev.name}: ${a.action}(${a.args}) → ${if (r.ok) "ok" else r.error}")
-        if (r.ok && a.action == "email.saveattachments") return saveAttachments(g, r, a)
+        if (r.ok && (a.action == "email.saveattachments" || a.action == "message.saveattachments")) return saveAttachments(g, r, a)
         if (r.ok && a.action == "download.start") startDownloadJob(dev, r)
         if (r.ok && a.action == "download.status") showJobs(_jobs.value.filter { it.device == dev.name }.map { it.key })
         if (r.ok && a.action.startsWith("voice.")) voiceJobs(dev, a.action, r)
@@ -2152,6 +2152,22 @@ class Supervisor(
             say = d.say.takeIf { it.isNotBlank() && !CLAIM.containsMatchIn(it) } ?: "Checking your notifications.")
     }
 
+    /**
+     * "I got a 2FA code, give it to me" (owner): the phone's recent SMS (android-message.list, last 30 min), whose results
+     * name the code (`code`), when the model didn't plan a messages read itself.
+     */
+    private val CODE_ASK = Regex("""\b(2fa|two[ -]factor|otp|one[ -]time (pass)?code|verification code|login code|sign[ -]?in code|security code|confirmation code|auth(entication)? code|(the|that|a|my) code (i|that) (just )?(got|received|was sent)|(got|received) (a|the) code)\b""", RegexOption.IGNORE_CASE)
+    private fun codeAsked(d: Decision, heard: String): Decision {
+        if (!CODE_ASK.containsMatchIn(heard) || d.actions.any { it.action == "android-message.list" || it.action == "email.viewemails" || it.action == "email.read" }) return d
+        if (d.actions.any { it.action.endsWith(".send") || it.action == "android-call.dial" }) return d
+        val phone = _devices.value.filter { it.connected && "android-message.list" in it.actions }
+            .sortedByDescending { it.name.equals(workflowDevice("", "android-message.list"), true) }.firstOrNull() ?: return d
+        log(LogLevel.INFO, "code asked: android-message.list on ${phone.name}")
+        return d.copy(actions = listOf(PlannedAction(phone.name, "android-message.list", buildJsonObject {
+            put("minutes", kotlinx.serialization.json.JsonPrimitive(30)); put("limit", kotlinx.serialization.json.JsonPrimitive(5)) })),
+            then = "continue", possible = true, say = d.say.takeIf { it.isNotBlank() && !CLAIM.containsMatchIn(it) && !Regex("(?i)can't|cannot|unable|don't have").containsMatchIn(it) } ?: "Checking your messages.")
+    }
+
     private fun mailOrChat(d: Decision, heard: String): Decision {
         val mail = MAIL_WORD.containsMatchIn(heard)
         // "Send a message / chat to …" is a chat message, never an email (owner); only mail words make it an email.
@@ -2366,7 +2382,7 @@ class Supervisor(
         // Emails and chats are different things (owner: "Jav should differentiate messages / emails; check my chats
         // should work too"): the owner's words name one, the model picked the other's action → swapped; chat or mail words
         // and no action of that kind at all → its list.
-        if (heard != null && d.addressed && !afterResults) d = mailOrChat(recapAsked(d, heard), heard)
+        if (heard != null && d.addressed && !afterResults) d = mailOrChat(codeAsked(recapAsked(d, heard), heard), heard)
         if (heard != null && !afterResults) d = dropRepeats(d, heard)
         // "What's your name?" is about Jav: an answer without Jav's name gave the owner's name (2B).
         if (heard != null && d.addressed && YOUR_NAME.containsMatchIn(heard)) {
@@ -2878,7 +2894,19 @@ class Supervisor(
                     str((f as? JsonObject)?.get("path"))?.let { file(o.device, it) } }
                 o.action.startsWith("filesystem.") && o.action in OPENS_PATH && canOpen(o.device) -> str(data["path"])?.let { file(o.device, it) }
                 o.action == "random.generate" && canOpen(o.device) -> str(data["path"])?.let { file(o.device, it) }
-                o.action == "email.saveattachments" && canOpen(o.device) -> str(data["folder"])?.let { file(o.device, it) }
+                (o.action == "email.saveattachments" || o.action == "message.saveattachments") && canOpen(o.device) -> str(data["saved"])?.lineSequence()?.firstOrNull()
+                    ?.takeIf { str(data["saved"])?.contains('\n') == false }?.let { file(o.device, it) } ?: str(data["folder"])?.let { file(o.device, it) }
+                // "Save" (owner: "can I download files from matrix?"): under a chat's file list.
+                o.action == "message.attachments" && (str(data["count"])?.toIntOrNull() ?: 0) > 0 -> {
+                    val n = str(data["count"])?.toIntOrNull() ?: 0
+                    val chat = str(data["chat"])
+                    if (chat != null && links.none { it.action == "message.saveattachments" }) {
+                        links += Suggestion("Save the newest", "action", device = o.device, action = "message.saveattachments",
+                            args = buildJsonObject { put("chat", kotlinx.serialization.json.JsonPrimitive(chat)) })
+                        if (n > 1) links += Suggestion("Save all ${minOf(n, 10)}", "action", device = o.device, action = "message.saveattachments",
+                            args = buildJsonObject { put("chat", kotlinx.serialization.json.JsonPrimitive(chat)); put("name", kotlinx.serialization.json.JsonPrimitive("all")) })
+                    }
+                }
                 // "Save all" (owner: pill buttons to save the attachments of the email it read).
                 (o.action == "email.read" || o.action == "email.attachments") && ((str(data["attachmentCount"]) ?: str(data["count"]))?.toIntOrNull() ?: 0) > 0 -> {
                     val id = str((data["email"] as? JsonObject)?.get("id")) ?: str(data["id"])

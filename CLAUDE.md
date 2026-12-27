@@ -400,3 +400,9 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   it, voice.transcribe → kind "transcribe" (voice.transcribestatus every 1.5 s; said when it ends with an Open pill on the .txt).
   "Play / open the voice note / recording" (PLAY_NOTE) → launch.open on the last saved note on its device (owner: "just open it as a
   normal file"). VoiceNotesTest.
+- **Matrix files** (owner: "can I download files from matrix?"): `message.saveattachments` goes through `saveAttachments` like
+  email's (filesystem.create on the owner's device, ~/Downloads, never over a file); "Save the newest" / "Save all N" pills under
+  message.attachments; one saved file gets an Open pill, several the folder.
+- **SMS codes** (owner: "I received a 2fa code … give it to me"): android-message.list has a real hint (from, search, minutes,
+  limit; results say "3 min ago" and `code`). "2FA / verification / login code / the code I just got" (CODE_ASK) with no message
+  read planned → android-message.list {minutes 30, limit 5} on the phone (`codeAsked`), then the model reads out the code. SmsCodeTest.
