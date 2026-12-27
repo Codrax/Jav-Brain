@@ -1092,7 +1092,7 @@ class Supervisor(
     private suspend fun act(a: PlannedAction): ActionOutcome =
         actInner(a).let { r -> if (r.ok && a.action == "filesystem.read") pdfRead(r) else r }.also {
             if (it.ok && (a.action == "web.read" || a.action == "web.search")) noteLinks(it)
-            if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "download.start")) notePath(it)
+            if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "download.start" || a.action == "voice.stop" || a.action == "voice.record")) notePath(it)
             if (it.ok && a.action in READS_TEXT) noteRead(it)
         }
 
@@ -1323,6 +1323,7 @@ class Supervisor(
         if (r.ok && a.action == "email.saveattachments") return saveAttachments(g, r, a)
         if (r.ok && a.action == "download.start") startDownloadJob(dev, r)
         if (r.ok && a.action == "download.status") showJobs(_jobs.value.filter { it.device == dev.name }.map { it.key })
+        if (r.ok && a.action.startsWith("voice.")) voiceJobs(dev, a.action, r)
         if (a.action == "workflows.create" && !r.ok && r.error?.contains("already a workflow") == true)
             return r.copy(error = r.error + ": to change it, use workflows.add_step / move_step / remove_step / change_step on it")
         if (r.ok && a.action == "workflows.run") notHere(r.data?.get("devices"))?.let { why ->
@@ -1579,10 +1580,84 @@ class Supervisor(
         }
     }
 
+    /**
+     * Voice notes (owner: "like the downloads widget … a blinking red icon and a timestamp"; transcribing "a background
+     * process with a progress bar"): voice.record becomes a job of kind "recording" (Javy draws a red dot and the time),
+     * voice.transcribe one of kind "transcribe" (a progress bar; said when it ends). Both are watched on their device.
+     */
+    private fun voiceJobs(dev: DeviceInfo, action: String, r: ActionOutcome) {
+        val d = r.data ?: return
+        when (action) {
+            "voice.record" -> {
+                val name = d.s("name") ?: "Voice note"
+                val job = BackgroundJob("${dev.uuid}/rec/${d.s("path") ?: name}", "recording", dev.name, d.s("path") ?: name, name,
+                    path = d.s("path"), turnId = currentU?.turnId ?: 0, startedAt = clock())
+                putJob(job); showJobs(listOf(job.key))
+                scope.launch {
+                    var j = job; var misses = 0
+                    while (j.state == "running") {
+                        delay(1_000)
+                        val g = gateway() ?: break
+                        val st = runCatching { g.control(dev.uuid, "voice.status", JsonObject(emptyMap()), 10_000) }.getOrNull()
+                        if (st?.ok != true || st.data == null) { if (++misses > 60) { j = j.copy(state = "failed", error = "${dev.name} stopped answering", endedAt = clock()); putJob(j) }; continue }
+                        misses = 0
+                        val now = st.data.s("path")
+                        if (st.data.s("recording") == "true" && now == j.path) {
+                            // The device's own count (no clock skew between devices): the widget's timer runs from here.
+                            val secs = st.data.s("seconds")?.toLongOrNull() ?: 0
+                            j = j.copy(startedAt = clock() - secs * 1000, detail = st.data.s("for").orEmpty()); putJob(j)
+                        } else {
+                            val gone = j.path != null && st.data.s("last_note") != j.path
+                            j = j.copy(state = if (gone) "cancelled" else "done", endedAt = clock()); putJob(j)
+                        }
+                    }
+                }
+            }
+            "voice.stop", "voice.discard" -> {
+                val jobs = _jobs.value.filter { it.device == dev.name && it.kind == "recording" && it.state == "running" }
+                for (j in jobs) putJob(j.copy(state = if (action == "voice.stop") "done" else "cancelled", endedAt = clock(),
+                    detail = d.s("length") ?: j.detail))
+                showJobs(jobs.map { it.key })
+            }
+            "voice.status", "voice.transcribestatus" ->
+                showJobs(_jobs.value.filter { it.device == dev.name && (it.kind == "recording" || it.kind == "transcribe") &&
+                    (it.state == "running" || clock() - it.endedAt < 3_600_000) }.map { it.key })
+            "voice.transcribe" -> {
+                val id = d.s("id") ?: return
+                val first = d.s("state") ?: "running"
+                val job = BackgroundJob("${dev.uuid}/tr/$id", "transcribe", dev.name, id, d.s("name") ?: "the recording", path = d.s("transcript"),
+                    state = first, percent = d.s("percent")?.toIntOrNull() ?: 0, error = d.s("error"), turnId = currentU?.turnId ?: 0,
+                    startedAt = clock(), endedAt = if (first != "running") clock() else 0)
+                putJob(job); showJobs(listOf(job.key))
+                if (first != "running") return
+                scope.launch {
+                    var j = job; var misses = 0
+                    while (j.state == "running") {
+                        delay(1_500)
+                        val g = gateway() ?: break
+                        val st = runCatching { g.control(dev.uuid, "voice.transcribestatus", buildJsonObject { put("id", kotlinx.serialization.json.JsonPrimitive(id)) }, 10_000) }.getOrNull()
+                        val t = ((st?.data?.get("transcriptions") as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject)
+                        if (st?.ok != true || t == null) { if (++misses > 40) { j = j.copy(state = "failed", error = "${dev.name} stopped answering", endedAt = clock()); putJob(j) }; continue }
+                        misses = 0
+                        val state = t.s("state") ?: "running"
+                        j = j.copy(state = state, percent = t.s("percent")?.toIntOrNull() ?: j.percent, error = t.s("error"),
+                            endedAt = if (state != "running") clock() else 0)
+                        putJob(j)
+                    }
+                    if (j.state != "running") jobEnded(j, dev)
+                }
+            }
+        }
+    }
+
     /** A job ended: a turn of its own (source "job") and Jav says so, unprompted. */
     private suspend fun jobEnded(j: BackgroundJob, dev: DeviceInfo) {
         val where = j.path?.substringBeforeLast('/')?.substringAfterLast('/')?.ifBlank { null }
-        val text = when (j.state) {
+        val text = if (j.kind == "transcribe") when (j.state) {
+            "done" -> "${j.title} is transcribed" + (where?.let { ": the text is in your $it folder" } ?: "") + if (dev.name.equals(config.deviceId, true)) "." else " on ${dev.name}."
+            "cancelled" -> "The transcription of ${j.title} was cancelled."
+            else -> "Transcribing ${j.title} failed: ${j.error ?: "unknown error"}."
+        } else when (j.state) {
             "done" -> "${j.title} finished downloading" + (where?.let { " to your $it folder" } ?: "") + if (dev.name.equals(config.deviceId, true)) "." else " on ${dev.name}."
             "cancelled" -> "The download of ${j.title} was cancelled."
             else -> "The download of ${j.title} failed: ${j.error ?: "unknown error"}."
@@ -2195,7 +2270,7 @@ class Supervisor(
                     a.action == "launch.app" -> {
                         val recent = lastPath.takeIf { clock() - lastPathAt < (if (OPEN_NOUN.containsMatchIn(heard)) 15 else 3) * 60_000 }
                         // "open the file / picture" = the one just found; "open my downloads (folder)" = that folder.
-                        if (recent != null && Regex("(?i)\\b(file|picture|photo|image|pdf|document|it|that|this)\\b").containsMatchIn(heard)) recent else folder ?: recent
+                        if (recent != null && Regex("(?i)\\b(file|picture|photo|image|pdf|document|recording|note|memo|transcript|it|that|this)\\b").containsMatchIn(heard)) recent else folder ?: recent
                     }
                     else -> null
                 } ?: return@map a
@@ -2205,6 +2280,17 @@ class Supervisor(
                 PlannedAction(dev.name, "launch.open", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(path)) })
             }
             if (fixed != d.actions) d = d.copy(actions = fixed.distinct())
+        }
+        // "Play the voice note" (owner: "just open it as a normal file, in the default app"): launch.open on the last note
+        // recorded on its device, whatever the model planned for it (media keys, an app, a file search).
+        if (heard != null && PLAY_NOTE.containsMatchIn(heard) && d.actions.none { it.action == "launch.open" }) {
+            val note = _jobs.value.firstOrNull { it.kind == "recording" && it.state == "done" && it.path != null }
+            val dev = note?.let { n -> _devices.value.firstOrNull { it.name == n.device && "launch.open" in it.actions } }
+            if (note != null && dev != null) {
+                log(LogLevel.WARN, "play the voice note: launch.open ${note.path}")
+                d = d.copy(actions = listOf(PlannedAction(dev.name, "launch.open", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(note.path)) })),
+                    possible = true, say = d.say.takeIf { it.isNotBlank() && !Regex("(?i)can't|cannot|unable").containsMatchIn(it) } ?: "Playing it.")
+            }
         }
         // "Analyse / describe this picture" (owner: it kept saying it can't): picture.look on the file just found or saved,
         // else the search's first picture, when nothing that looks was planned.
@@ -2466,8 +2552,9 @@ class Supervisor(
     /** filesystem actions whose result "path" is worth a pill (what was made, saved or listed). */
     private val UNSEEN = "_unseen"
     private val LOOK_ASK = Regex("""\b(analy[sz]e|describe|look at|what'?s (in|on)|what is (in|on)|tell me (about|what'?s in)|explain|check out)\b.{0,40}\b(picture|image|photo|pic|it|this|that)\b""", RegexOption.IGNORE_CASE)
-    private val OPEN_FILE = Regex("""\b(open|show)\b.{0,40}\b(file|folder|directory|picture|photo|image|pdf|document|it|that|this|downloads|documents|pictures|desktop)\b""", RegexOption.IGNORE_CASE)
-    private val OPEN_NOUN = Regex("""\b(file|folder|directory|picture|photo|image|pdf|document)\b""", RegexOption.IGNORE_CASE)
+    private val OPEN_FILE = Regex("""\b(open|show|play)\b.{0,40}\b(file|folder|directory|picture|photo|image|pdf|document|recording|voice note|note|memo|transcript|it|that|this|downloads|documents|pictures|desktop)\b""", RegexOption.IGNORE_CASE)
+    private val PLAY_NOTE = Regex("""\b(play|listen to|open)\b.{0,30}\b(voice ?note|recording|memo|note)\b""", RegexOption.IGNORE_CASE)
+    private val OPEN_NOUN = Regex("""\b(file|folder|directory|picture|photo|image|pdf|document|recording|voice note|memo|transcript)\b""", RegexOption.IGNORE_CASE)
     private val OPEN_WITH = Regex("""\b(with|using|in) (?!(the |my |your )?(folder|file manager|downloads|documents|pictures|desktop|it|there|here)\b)[A-Za-z]""", RegexOption.IGNORE_CASE)
     private val KNOWN_FOLDER = Regex("""\b(?:my |the )?(downloads|documents|pictures|music|videos|desktop)\b(?: folder)?""", RegexOption.IGNORE_CASE)
     /** The last file or folder a file action returned (filesystem.search / list / create, saved attachments…). */

@@ -395,3 +395,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   (`quietFromPeer`), and Jav says which went quiet and which were left on. No time → "For how long?" (the next words in 60 s).
   "Unmute / unsilence the other Javs" (UNQUIET_OTHERS) ends their timers (`unquietFromPeer` → the host's `app.unquiet`; Javy:
   endQuiet). QuietOthersTest.
+- **Voice notes** (owner, 2026-12-27; recorded by Javy's `voice` capability): voice.record → a `BackgroundJob` of kind "recording"
+  (voice.status every 1 s; `startedAt` follows the device's own seconds, so Javy's timer has no clock skew), voice.stop / discard end
+  it, voice.transcribe → kind "transcribe" (voice.transcribestatus every 1.5 s; said when it ends with an Open pill on the .txt).
+  "Play / open the voice note / recording" (PLAY_NOTE) → launch.open on the last saved note on its device (owner: "just open it as a
+  normal file"). VoiceNotesTest.

@@ -103,6 +103,7 @@ object ActionHints {
         "filesystem.download" to listOf("url", "to"),
         "web.search" to listOf("query"),
         "download.start" to listOf("url", "to"), "download.status" to listOf("id"), "download.cancel" to listOf("id"),
+        "voice.record" to listOf("folder"), "voice.transcribe" to listOf("path", "to"), "voice.transcribestatus" to listOf("id"), "voice.transcribecancel" to listOf("id"),
         "desktops.switch" to listOf("to"),
         "screen.look" to listOf("device", "question"),
         "web.read" to listOf("url"),
@@ -200,6 +201,13 @@ object ActionHints {
         "calendar.deleteevent" to "event: its title as said; calendar: only if named, else empty",
         "download.start" to "url: the file's own address (from web.read's \"Download links\", never a web page or a made-up link), or pictures / picture:N (the last search's pictures); to: a folder, only if the owner names one (else empty: Downloads). Starts it in the background -> done, or its progress (size, speed): then say it's downloading; you'll be told when it ends",
         "download.status" to "id: empty for all -> each download's progress",
+        "voice.record" to "folder: only if the owner names one (else empty: the Voice Notes folder). Starts recording a voice note on that device (one at a time) -> its file. For: start recording, record a voice note / memo (on the device the owner is on unless another is named)",
+        "voice.stop" to "Stops the voice note being recorded and saves it -> its file and length. For: stop recording, that's it, done recording",
+        "voice.discard" to "Deletes the voice note being recorded, else the last one saved. For: discard / delete / throw away the recording / voice note",
+        "voice.status" to "-> recording or not (and for how long), the last note, transcriptions. For: am I recording, is it still recording",
+        "voice.transcribe" to "path: the audio file (empty = the last voice note); to: a folder, only if the owner names one (else beside the file). Writes a .txt with [mm:ss] timestamps in the background -> its progress: say it's transcribing; you'll be told when it ends. For: transcribe the note / this recording / an audio file",
+        "voice.transcribestatus" to "id: empty for all -> each transcription's progress",
+        "voice.transcribecancel" to "id: empty = the one running",
         "download.cancel" to "id: empty = the one running",
         "picture.look" to "path: a picture file's full path (from an earlier result, on the device the owner is on), a picture's web link, or picture:N for the last search's pictures; question: what the owner wants to know about it -> what you see in it. For: analyse / describe / look at this picture, photo, image, what's in it. A PDF here gives its text",
                 "jobs.list" to "-> what's downloading or running in the background, with its progress (how's the download going?)",
@@ -248,7 +256,7 @@ object ActionHints {
      */
     /** Actions that only read something: their result has to be told to the owner (another step reads it). */
     val reads = setOf(
-        "info.get", "media.info", "contacts.viewcontacts", "contacts.viewlists", "android.viewtasks", "android.viewlists", "download.status", "jobs.list", "notifications.check", "picture.look", "calendar.viewcalendars", "calendar.viewevents", "calendar.viewevent",
+        "info.get", "media.info", "contacts.viewcontacts", "contacts.viewlists", "android.viewtasks", "android.viewlists", "download.status", "voice.status", "voice.transcribestatus", "jobs.list", "notifications.check", "picture.look", "calendar.viewcalendars", "calendar.viewevents", "calendar.viewevent",
         "tasks.viewtasks", "tasks.viewlists", "email.viewaccounts", "email.viewemails", "email.read", "email.attachments", "message.viewaccounts", "message.viewchats", "message.readchat", "android-message.list", "clipboard.get",
         "filesystem.list", "filesystem.stat", "process.list", "window.list", "desktops.list", "launch.list", "knowledge.list",
         "services.list", "services.status", "devices.capabilities", "screenshot.save", "web.search", "web.read", "screen.look",
