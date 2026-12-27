@@ -599,7 +599,15 @@ class Supervisor(
 
     // ------------------------------------------------------------------ one utterance
 
+    /** When the last request ended (owner: "after a long while the context should be cleared"; `forgetAfterMin`). */
+    @Volatile private var lastExchangeAt = 0L
     private suspend fun handle(u: Utterance) {
+        config.forgetAfterMin.takeIf { it > 0 }?.let { min ->
+            if (lastExchangeAt > 0 && clock() - lastExchangeAt > min * 60_000L) {
+                memory.clear(); lastExchangeAt = 0
+                log(LogLevel.INFO, "conversation cleared: nothing said for over $min min")
+            }
+        }
         if (isQuiet(u.sessionId)) { log(LogLevel.DEBUG, "another Jav answers session ${u.sessionId?.take(8)}: ignored \"${u.text}\""); return }
         // Jav's own words coming back through the speaker (owner: on speaker it told itself what it had read, in a loop).
         // Also for the live text used when no final transcript comes.
@@ -787,6 +795,7 @@ class Supervisor(
         if (anyFailed && steps.last().say.isBlank()) say(u.sessionId, "Sorry, that didn't work: ${outcomes.last { !it.ok }.error ?: "the device refused"}.")
         val ran = steps.flatMap { it.actions }
         if (ran.isNotEmpty()) recentActions = (recentActions + ran.map { Done(it, text, clock()) }).takeLast(12)
+        lastExchangeAt = clock()
         if (resetAfterTurn) {
             resetAfterTurn = false
             memory.clear()   // the conversation only: "you last spoke" stays, so a follow-up still counts as addressed
@@ -1094,7 +1103,7 @@ class Supervisor(
     private suspend fun act(a: PlannedAction): ActionOutcome =
         actInner(a).let { r -> if (r.ok && a.action == "filesystem.read") pdfRead(r) else r }.also {
             if (it.ok && (a.action == "web.read" || a.action == "web.search")) noteLinks(it)
-            if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "message.saveattachments" || a.action == "download.start" || a.action == "voice.stop" || a.action == "voice.record")) notePath(it)
+            if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "message.saveattachments" || a.action == "download.start" || a.action == "voice.stop" || a.action == "voice.record")) notePath(it, a.device)
             if (it.ok && a.action in READS_TEXT) noteRead(it)
         }
 
@@ -1610,8 +1619,11 @@ class Supervisor(
                             val secs = st.data.s("seconds")?.toLongOrNull() ?: 0
                             j = j.copy(startedAt = clock() - secs * 1000, detail = st.data.s("for").orEmpty()); putJob(j)
                         } else {
-                            val gone = j.path != null && st.data.s("last_note") != j.path
-                            j = j.copy(state = if (gone) "cancelled" else "done", endedAt = clock()); putJob(j)
+                            // Saved as m4a / mp3 beside the WAV it was recorded in (owner): the same name is the same note.
+                            val last = st.data.s("last_note")
+                            fun stem(p: String?) = p?.substringBeforeLast('.')
+                            val gone = j.path != null && stem(last) != stem(j.path)
+                            j = j.copy(state = if (gone) "cancelled" else "done", endedAt = clock(), path = if (gone) j.path else last ?: j.path); putJob(j)
                         }
                     }
                 }
@@ -1619,7 +1631,7 @@ class Supervisor(
             "voice.stop", "voice.discard" -> {
                 val jobs = _jobs.value.filter { it.device == dev.name && it.kind == "recording" && it.state == "running" }
                 for (j in jobs) putJob(j.copy(state = if (action == "voice.stop") "done" else "cancelled", endedAt = clock(),
-                    detail = d.s("length") ?: j.detail))
+                    detail = d.s("length") ?: j.detail, path = (if (action == "voice.stop") d.s("path") else null) ?: j.path))
                 showJobs(jobs.map { it.key })
             }
             "voice.status", "voice.transcribestatus" ->
@@ -2475,6 +2487,7 @@ class Supervisor(
         // and no action of that kind at all → its list.
         if (heard != null && d.addressed && !afterResults) d = mailOrChat(codeAsked(recapAsked(d, heard), heard), heard)
         if (heard != null && d.addressed) d = latestAsked(d, heard.substringBefore('\n'))
+        if (heard != null && d.addressed && !ownerStep) d = preferHere(d, heard.substringBefore('\n'), heardOn)
         if (heard != null && d.addressed) d = voiceAsked(d, heard.substringBefore('\n'))
         if (heard != null && !afterResults) d = dropRepeats(d, heard)
         // "What's your name?" is about Jav: an answer without Jav's name gave the owner's name (2B).
@@ -2669,11 +2682,47 @@ class Supervisor(
     /** The last file or folder a file action returned (filesystem.search / list / create, saved attachments…). */
     @Volatile private var lastPath: String? = null
     @Volatile private var lastPathAt = 0L
-    private fun notePath(o: ActionOutcome) {
+    private fun notePath(o: ActionOutcome, device: String = o.device) {
         val d = o.data ?: return
         val p = jstr(((d["files"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject)?.get("path"))
             ?: jstr(d["path"]) ?: jstr(d["saved"])?.lineSequence()?.firstOrNull()
-        if (!p.isNullOrBlank()) { lastPath = p; lastPathAt = clock() }
+        if (!p.isNullOrBlank()) { lastPath = p; lastPathAt = clock(); if (device.isNotBlank()) synchronized(pathsOn) { pathsOn[p] = device; while (pathsOn.size > 40) pathsOn.remove(pathsOn.keys.first()) } }
+    }
+    /** Files and folders an action returned, and the device they are on. */
+    private val pathsOn = LinkedHashMap<String, String>()
+
+    /**
+     * Here first (owner: "it keeps trying to transcribe on the phone … it should not do actions on another device if they are
+     * available here and I did not mention (or it's not in the context) to use that device"): an action planned on another
+     * device that the device the owner talks on also has moves here, unless the words name a device (or that device), or its
+     * arguments hold a file that device returned (a note recorded there, a file found there).
+     */
+    private fun preferHere(d: Decision, heard: String, heardOn: String): Decision {
+        if (d.actions.isEmpty() || DEVICE_WORD.containsMatchIn(heard)) return d
+        val id = heardOn.ifBlank { config.deviceId }.trim()
+        val devs = _devices.value
+        val here = devs.firstOrNull { it.connected && (it.name.equals(id, true) || it.model.equals(id, true) || it.uuid.equals(id, true)) } ?: return d
+        val words = searchKey(heard)
+        fun named(dv: DeviceInfo) = searchKey(dv.name).let { it.length >= 3 && it in words }
+        fun theirFile(a: PlannedAction, dev: String): Boolean {
+            val vals = a.args.values.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { v -> v.isNotBlank() } }
+            if (vals.isEmpty()) return false
+            val files = synchronized(pathsOn) { pathsOn.filterValues { it == dev }.keys.toList() } +
+                _jobs.value.filter { it.device == dev }.mapNotNull { it.path }
+            return files.any { f -> vals.any { v -> v == f || f.endsWith(v) || v.endsWith(f.substringAfterLast('/')) } }
+        }
+        var moved = false
+        val acts = d.actions.map { a ->
+            if (a.device.equals(here.name, true) || a.device == self.name) return@map a
+            val dev = devs.firstOrNull { it.name.equals(a.device, true) } ?: return@map a
+            // Music and volume follow what's playing ("Devices now" says where), not the device talked on.
+            if (a.action.startsWith("media.") || a.action.startsWith("volume.")) return@map a
+            if (a.action !in here.actions || named(dev) || theirFile(a, dev.name)) return@map a
+            moved = true
+            log(LogLevel.WARN, "${a.action} planned on ${dev.name}, the owner is on ${here.name}: run here")
+            a.copy(device = here.name)
+        }
+        return if (moved) d.copy(actions = acts) else d
     }
     private val OPENS_PATH = setOf("filesystem.create", "filesystem.append", "filesystem.download", "filesystem.list", "filesystem.mkdir", "filesystem.move", "filesystem.stat")
     private val OWN_NAME = Regex("""\b(jav|javy|jarvis|jane|janet|janette|jeanette|you ?device|you ?dev+y|jamey|jamy|jamie|jay)\b""", RegexOption.IGNORE_CASE)

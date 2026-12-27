@@ -88,6 +88,8 @@ data class BrainConfig(
     val searchUrl: String = "",
     /** Free the language model after this many idle minutes (reloaded on the next request). 0 = keep it loaded. */
     val unloadAfterMin: Int = 0,
+    /** Nothing said for this many minutes → the next request starts a fresh conversation (facts stay). 0 = never (owner). */
+    val forgetAfterMin: Int = 0,
     /** Away this long (no mouse, keyboard or touch on this device) and then back = "the owner returned": the workflows set
      *  to run on return run, and Jav offers a recap of what came in (owner). */
     val awayMinutes: Int = 30,

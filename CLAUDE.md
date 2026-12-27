@@ -422,3 +422,12 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   containing, subject …) and sets a limit (5, 10 for a code); a code expression ("login code", "2FA", "verification") is never a
   search. `codeMailRead`: after the list, a code ask reads the newest email whose subject (else sender) looks like a code mail
   (CODE_SUBJECT). viewemails already logs in and reads the server every time (no cache). LatestMailTest.
+- **Clear the conversation after** (owner: "after a long while the context should be cleared … 10m, 30m, 1h, 2h, 5h, …"):
+  `BrainConfig.forgetAfterMin` (0 = never, the default); a request coming more than that after the last one ended starts with
+  `memory.clear()` (knowledge stays). Javy: Settings → Clear the conversation after.
+- Voice notes are saved as m4a / mp3 (Javy): a recording job follows `last_note` / voice.stop's `path` by name without extension.
+- **Here first** (owner: "it keeps trying to transcribe on the phone … it should not do actions on another device if they are
+  available here and I did not mention (or it's not in the context) to use that device"): `preferHere` on every step (not
+  workflow steps): an action planned on another device that the device talked on also has moves here, unless the words name a
+  device kind or that device, its arguments hold a file that device returned (`pathsOn`, recording jobs), or it's media / volume
+  (they follow what's playing). PreferHereTest.
