@@ -146,6 +146,17 @@ class Supervisor(
     @Volatile private var resetAfterTurn = false
     /** The proxy's devices plus this brain's own actions. */
     private fun allDevices() = listOf(self) + _devices.value
+    /** Javy's orbs tapped to talk (owner): whatever Jav is still saying stops at once. */
+    fun stopSpeaking() { if (talkingNow()) stopTalking("tapped to talk") }
+
+    /** The same, for Javy's developer page. */
+    fun devicesWithSelf(): List<DeviceInfo> = allDevices()
+
+    /** Javy's developer page (owner): one action run by hand, the way the model's run (levels and confirmations apply). */
+    suspend fun runByHand(a: PlannedAction): ActionOutcome {
+        log(LogLevel.INFO, "by hand: ${a.action} on ${a.device} ${a.args}")
+        return act(a).also { log(LogLevel.INFO, "by hand: ${a.action} → ${if (it.ok) "ok" else "failed: ${it.error}"}") }
+    }
     private var lastActivity = 0L
     private var nextTurnId = 1L
     private val _jobs = MutableStateFlow<List<BackgroundJob>>(emptyList())

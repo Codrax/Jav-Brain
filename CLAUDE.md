@@ -493,3 +493,4 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   one- or two-word name after them, and without "…, buddy / mate / dude" at the end (not in a message being sent).
 - `Supervisor.detach(speak)` (Javy's overlay put away, owner): the session joins `closed` (later words dropped; a pending final
   transcript still confirms), the request runs on; `speak = false` mutes it (`Utterance.muted`, `say` skips).
+- Javy's developer page: `Supervisor.runByHand(PlannedAction)` (an action run by hand, through `act`) and `devicesWithSelf()`.
