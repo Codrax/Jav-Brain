@@ -404,7 +404,11 @@ class Supervisor(
         if (_live.value?.sessionId == e.sessionId) _live.value = null
         // Own voice, or words that may not interrupt Jav now: the speculative turn on them is dropped too (an empty
         // final), not answered from the live text (owner: "Opening water fox" heard back opened Waterfox again).
-        val ownVoice = isEcho(e.audioStart, e.audioEnd) || echoText(text)
+        // The timing check alone isn't enough when the wake word went off inside these words (owner: "What is the
+        // project about, Jay?" said right after an answer: the clip, pre-roll and all, overlapped the end of Jav's voice
+        // and was dropped as its own). The wake word is the owner's, unless Jav was saying its own name then.
+        val ownWake = heardWake(e.audioStart, e.audioEnd) && !namedItself(e.audioStart, e.audioEnd)
+        val ownVoice = (isEcho(e.audioStart, e.audioEnd) && !ownWake) || echoText(text)
         // Interrupt "add" (owner: "Add information"): words said while Jav works don't stop it; they go to the request
         // as more information, and the model decides whether they matter or were background talk.
         // Not the final transcript a speculative start is waiting for: that's this request itself, it confirms it below
@@ -1481,6 +1485,12 @@ class Supervisor(
     @Volatile private var lastSpokeAt = 0L
     /** When voice activation heard the wake word (epoch ms), to tell the model an utterance contains it. */
     private val wakes = ArrayDeque<Long>()
+
+    /** Jav said one of its names in something said while [from]..[to] was heard (its own voice could wake it). */
+    private fun namedItself(from: Long?, to: Long?): Boolean {
+        if (from == null || to == null) return true
+        return synchronized(saidRecently) { saidRecently.any { (at, said) -> at in (from - 30_000)..to && OWN_NAME.containsMatchIn(said) } }
+    }
 
     /** The wake event comes when the word ends; allow for the word itself and timing slack. */
     private fun heardWake(from: Long?, to: Long?): Boolean {

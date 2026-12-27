@@ -134,6 +134,19 @@ class SupervisorTest {
         assertTrue(b.turns.value.isEmpty())
     }
 
+    @Test fun wakeWordInsideTheWordsIsTheOwner() = runBlocking {
+        // Owner: "What is the project about, Jay?" right after an answer: the clip overlapped Jav's voice, but the wake
+        // word went off inside it, so it's the owner talking.
+        val llm = FakeLlm { """{"addressed": true, "say": "It's about Jav.", "actions": [], "then": "listen"}""" }
+        val b = brain(llm)
+        val t = System.currentTimeMillis()
+        b.onSpoke(t - 7_000, t - 3_000)
+        b.onEvent(BrainEvent("session", "s2", event = "wake", timestamp = t - 200))
+        b.onEvent(BrainEvent("transcript", "s2", text = "What is the project about Jay?", audioStart = t - 7_100, audioEnd = t))
+        b.waitIdle(1)
+        assertEquals("What is the project about Jay?", b.turns.value.single().input)
+    }
+
     @Test fun parserIsTolerant() {
         val d = DecisionParser.parse("Sure! ```json\n{\"addressed\": true, \"say\": \"ok\", \"actions\": [], \"then\": \"whatever\"}\n```")
         assertEquals("ok", d.say); assertEquals("listen", d.then)
