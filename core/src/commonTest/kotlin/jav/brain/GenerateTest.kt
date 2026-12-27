@@ -505,20 +505,22 @@ class WorkflowsTest {
         assertEquals("done", b.jobs.value.single().state)
     }
 
-    // Owner: "for both Matrix chat and email it should always confirm before sending on the client side"; a contact's
-    // name becomes their email address.
-    @Test fun emailToAContactIsConfirmedFirst() = runBlocking {
-        for (allow in listOf(false, true)) {
+    // Owner: "since ask can be defined server side, no need to confirm actions for send on the client anymore": the email
+    // server's level decides (Ask → "CONFIRM: …" → the popup with the whole draft; Enable → sent at once). A contact's name
+    // becomes their email address either way.
+    @Test fun emailToAContactFollowsTheServersLevel() = runBlocking {
+        for (mode in listOf("ask-no", "ask-yes", "enable")) {
             val gw = object : DeviceGateway {
                 val calls = mutableListOf<String>()
                 override suspend fun devices() = listOf(
                     DeviceInfo("ph", "Phone", "android", true, listOf("contacts"), listOf("contacts.viewcontacts")),
                     DeviceInfo("em", "Email", "email", true, listOf("email"), listOf("email.send")))
                 override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
-                    calls += "$action ${args["to"]}"
-                    return if (action == "contacts.viewcontacts") ActionOutcome("Phone", action, true,
+                    if (action == "contacts.viewcontacts") return ActionOutcome("Phone", action, true,
                         BrainJson.parseToJsonElement("""{"contacts":[{"name":"Ana Pop","emails":["ana@example.org"]}]}""") as JsonObject)
-                    else ActionOutcome("Email", action, true)
+                    if (mode != "enable" && args["_confirmed"] != JsonPrimitive(true)) return ActionOutcome("Email", action, false, error = "CONFIRM: send an email")
+                    calls += "$action ${args["to"]}"
+                    return ActionOutcome("Email", action, true)
                 }
             }
             var n = 0
@@ -526,11 +528,12 @@ class WorkflowsTest {
                 else """{"addressed": true, "then": "listen", "say": "Done.", "actions": []}""" }
             val b = brain(gw, llm)
             var asked = ""
-            b.confirmSend = { _, text -> asked = text; allow }
+            b.confirmSend = { _, text -> asked = text; mode == "ask-yes" }
             b.start(); b.input("Jav, email Ana that I'll see her at 5")
             withTimeout(10_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
-            assertTrue("ana@example.org" in asked && "See you at 5." in asked, asked)
-            assertEquals(allow, gw.calls.any { it.startsWith("email.send") && "ana@example.org" in it }, gw.calls.toString())
+            if (mode == "enable") assertEquals("", asked, "no popup at Enable")
+            else assertTrue("ana@example.org" in asked && "See you at 5." in asked, asked)
+            assertEquals(mode != "ask-no", gw.calls.any { it.startsWith("email.send") && "ana@example.org" in it }, "$mode ${gw.calls}")
         }
     }
 

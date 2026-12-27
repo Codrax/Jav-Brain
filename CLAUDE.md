@@ -329,9 +329,9 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   only. Same for personality"): no `capUrl` → `LocalKnowledge` (jvmShared): `personality.txt` + `facts.txt` in
   `<dataDir>/knowledge/`, the knowledge server's format; "this Jav" gets knowledge.remember / forget (`WritableKnowledge`,
   `Supervisor.localKnowledge`, which Javy's Customize page edits). With a proxy, the knowledge server as before.
-- **Sending is confirmed on screen** (owner: "for both Matrix chat and email it should always confirm before sending on the
-  client side"): email.send / email.reply / message.send go through `Supervisor.confirmSend` (Javy: a Send / Don't send
-  popup with the whole draft); no hook = nothing is sent. email.send to a name looks the address up with
+- **Sending follows the level** (owner, 2026-12-27: "since ask can be defined server side, no need to confirm actions for
+  send on the client anymore"; it used to be always confirmed): `prepareSend` only fills a send in; at Ask the server answers
+  "CONFIRM: …" and `confirmSend` shows the whole draft (`sendText`, Javy: Send / Don't send), at Enable it goes at once. email.send to a name looks the address up with
   contacts.viewcontacts on every device that has contacts (several people → asks which). Hints for the new modules'
   actions (contacts.*, calendar.*event*, tasks.* = the CalDAV server's, email.*, message.*) are in Tools.kt.
 - **"CONFIRM: …" from a screenless device** (Jav-Caldav, Jav-Email, Jav-Matrix run with `askThroughClient`): `act()` asks

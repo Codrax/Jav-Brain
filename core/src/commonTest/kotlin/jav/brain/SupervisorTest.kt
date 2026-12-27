@@ -1090,6 +1090,8 @@ class SendChatTest {
             DeviceInfo("pc", "desktop", "computer", true, listOf("filesystem", "launch"), listOf("filesystem.create", "filesystem.read", "filesystem.search", "launch.open")))
         val made = mutableSetOf("~/Downloads/a.pdf")
         override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+            // email.send at Ask (the server's level): "CONFIRM: …" until the owner's OK comes back as _confirmed.
+            if (action == "email.send" && args["_confirmed"] != JsonPrimitive(true)) return ActionOutcome("", action, false, error = "CONFIRM: send an email")
             calls += "$action $args"
             fun s(k: String) = (args[k] as? JsonPrimitive)?.content.orEmpty()
             return when (action) {

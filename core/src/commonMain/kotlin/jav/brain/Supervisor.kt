@@ -104,9 +104,8 @@ class Supervisor(
     /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings); they get the action's args. */
     @Volatile var appActions: Map<String, suspend (JsonObject) -> Unit> = emptyMap()
     /**
-     * Sending for the owner is confirmed on their screen first (owner: "for both Matrix chat and email it should always
-     * confirm before sending on the client side"): email.send / email.reply / message.send wait here for Send / Don't send
-     * ([action], the whole draft as text). Null = this host has no screen to ask on: nothing is sent.
+     * The owner's OK on this Jav's screen for an action its device asks about (Ask level: "CONFIRM: …"), e.g. a send
+     * (the whole draft as text). Null = this host has no screen to ask on: such actions aren't done.
      */
     @Volatile var confirmSend: (suspend (action: String, text: String) -> Boolean)? = null
     @Volatile private var resetAfterTurn = false
@@ -947,7 +946,8 @@ class Supervisor(
     }
 
     /** Everything each online device can do, the actions the model may not call included (owner: "a very exposed get capabilities"). */
-    /** Fills in what a send needs (a contact's email address, the chat) and asks the owner. (fixed action, or why not). */
+    /** Fills in what a send needs (a contact's email address, attachments). (fixed action, or why not). Whether it's asked
+     *  about is the device's level (owner: "since ask can be defined server side, no need to confirm … on the client"). */
     private suspend fun prepareSend(a: PlannedAction): Pair<PlannedAction, ActionOutcome?> {
         fun s(k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         fun no(e: String) = a to ActionOutcome(a.device, a.action, false, error = e)
@@ -974,22 +974,22 @@ class Supervisor(
             if (files != null) args = JsonObject(args - "attach" + ("files" to files))
         }
         val fixed = a.copy(args = args)
-        val attached = (fixed.args["files"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull { jstr((it as? JsonObject)?.get("name")) }
-        val ask = confirmSend ?: return no("sending needs the owner's OK on a screen, and this Jav has none")
-        fun f(k: String) = (fixed.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        return fixed to null
+    }
+
+    /** What the confirm popup shows for a send the device asks about (Ask level): the whole draft, not the raw arguments. */
+    private fun sendText(a: PlannedAction): String {
+        fun f(k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val attached = (a.args["files"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull { jstr((it as? JsonObject)?.get("name")) }
         val text = when (a.action) {
             "email.send" -> "Send this email to ${f("to")}?" + (f("from").takeIf { it.isNotEmpty() }?.let { "\nFrom: $it" } ?: "") +
                 "\nSubject: ${f("subject").ifEmpty { "(none)" }}\n\n${f("text")}"
             "email.reply" -> "Send this reply" + (if (f("all") == "true") " to everyone" else "") + " (to \"${f("email")}\")?\n\n${f("text")}"
             else -> "Send this message to ${f("chat")}" + (f("account").takeIf { it.isNotEmpty() }?.let { " (from $it)" } ?: "") + "?\n\n${f("text")}"
         }
-        log(LogLevel.INFO, "${a.action}: asking the owner")
-        val ok = try { ask(a.action, text + if (attached.isEmpty()) "" else "\n\nAttached: " + attached.joinToString()) } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
-        if (!ok) return a to ActionOutcome(a.device, a.action, false, error = "the owner didn't confirm it: not sent")
-        return fixed.copy(args = JsonObject(fixed.args + (CONFIRMED to kotlinx.serialization.json.JsonPrimitive(true)))) to null
+        return text + if (attached.isEmpty()) "" else "\n\nAttached: " + attached.joinToString()
     }
 
-    private suspend fun sendConfirmed(a: PlannedAction): ActionOutcome = act(a)
 
     private fun jstr(e: kotlinx.serialization.json.JsonElement?) = (e as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
 
@@ -1092,12 +1092,15 @@ class Supervisor(
             if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "download.start")) notePath(it)
         }
 
-    private suspend fun actInner(a: PlannedAction): ActionOutcome {
+    private suspend fun actInner(a0: PlannedAction): ActionOutcome {
+        // A send is filled in first (address, attachments), so the same draft is asked about and sent.
+        val a = if (a0.action in SEND_ACTIONS && CONFIRMED !in a0.args) prepareSend(a0).let { (fixed, refused) -> refused?.let { return it }; fixed } else a0
         val out = actOnce(a)
         val what = out.error?.takeIf { !out.ok && it.startsWith("CONFIRM: ") && CONFIRMED !in a.args }?.removePrefix("CONFIRM: ") ?: return out
         val ask = confirmSend ?: return out.copy(error = "\"${a.action}\" needs the owner's OK on a screen, and this Jav has none")
         log(LogLevel.INFO, "${a.action}: asking the owner ($what)")
-        val ok = try { ask(a.action, "${a.device}: $what") } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
+        val question = if (a.action in SEND_ACTIONS) sendText(a) else "${a.device}: $what"
+        val ok = try { ask(a.action, question) } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
         if (!ok) return out.copy(error = "the owner didn't allow it ($what)")
         return actOnce(a.copy(args = JsonObject(a.args + (CONFIRMED to kotlinx.serialization.json.JsonPrimitive(true)))))
     }
@@ -1151,7 +1154,6 @@ class Supervisor(
                 return act(a.copy(args = JsonObject(a.args - "path" + ("text" to kotlinx.serialization.json.JsonPrimitive(text)))))
             }
         }
-        if (a.action in SEND_ACTIONS && CONFIRMED !in a.args) prepareSend(a).let { (fixed, refused) -> if (refused != null) return refused; if (fixed != a) return sendConfirmed(fixed) }
         if (a.device.equals(self.name, true) || a.device == SELF) {
             appActions[a.action]?.let { run ->
                 log(LogLevel.INFO, "this Jav: ${a.action}")
