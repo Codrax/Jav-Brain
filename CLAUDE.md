@@ -372,3 +372,9 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   "Download links", and the 4B guessed purpurmc.org paths, 404 twice): `fileLinks` also takes /download paths, `download`
   attributes and "Download" buttons; download.start to an address no web.read / web.search showed (`seenLinks`) and the owner
   didn't say fails with "never guess one: web.read the download page" (`UNSEEN`).
+- **Opening files and folders** (owner: "refuses to open a file or a folder, instead opening gwenview by itself … and other
+  random apps"; the 4B launched gImageReader / Kitty, tried browser.open file://…, said "I can't open local files"):
+  `launch.open {path}` has a real hint and launch.app says it's never for files. Guard: "open / show the file, folder,
+  picture, my Downloads…" (OPEN_FILE, not "with / in <app>") turns launch.app into launch.open on the file the last file
+  action returned (`lastPath`, 15 min; "open it / that" 3 min) or the folder named (~/Downloads…), and browser.open
+  file://… into launch.open on that path. OpenFileTest.

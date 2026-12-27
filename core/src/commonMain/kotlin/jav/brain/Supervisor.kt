@@ -1014,7 +1014,10 @@ class Supervisor(
      * the owner is asked on this Jav's screen and, on their OK, it's sent again with `_confirmed`.
      */
     private suspend fun act(a: PlannedAction): ActionOutcome =
-        actInner(a).also { if (it.ok && (a.action == "web.read" || a.action == "web.search")) noteLinks(it) }
+        actInner(a).also {
+            if (it.ok && (a.action == "web.read" || a.action == "web.search")) noteLinks(it)
+            if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "download.start")) notePath(it)
+        }
 
     private suspend fun actInner(a: PlannedAction): ActionOutcome {
         val out = actOnce(a)
@@ -2064,6 +2067,28 @@ class Supervisor(
             }
             if (swapped != d.actions) d = d.copy(actions = swapped, then = "continue")
         }
+        // Open a file / folder (owner: "refuses to open a file or a folder, instead opening gwenview by itself … and other
+        // random apps"): the 4B launched gImageReader, Kitty, tried browser.open file://… → launch.open on the path itself.
+        if (heard != null && OPEN_FILE.containsMatchIn(heard) && !OPEN_WITH.containsMatchIn(heard)) {
+            val folder = KNOWN_FOLDER.find(heard)?.groupValues?.get(1)?.let { "~/" + it.replaceFirstChar(Char::uppercase) }
+            val fixed = d.actions.map { a ->
+                val url = jstr(a.args["url"]).orEmpty()
+                val path = when {
+                    a.action == "browser.open" && url.startsWith("file://") -> url.removePrefix("file://").replace("%20", " ")
+                    a.action == "launch.app" -> {
+                        val recent = lastPath.takeIf { clock() - lastPathAt < (if (OPEN_NOUN.containsMatchIn(heard)) 15 else 3) * 60_000 }
+                        // "open the file / picture" = the one just found; "open my downloads (folder)" = that folder.
+                        if (recent != null && Regex("(?i)\\b(file|picture|photo|image|pdf|document|it|that|this)\\b").containsMatchIn(heard)) recent else folder ?: recent
+                    }
+                    else -> null
+                } ?: return@map a
+                val dev = _devices.value.firstOrNull { it.name.equals(a.device, true) && "launch.open" in it.actions }
+                    ?: _devices.value.firstOrNull { it.connected && "launch.open" in it.actions && it.name.equals(workflowDevice("", "launch.open"), true) } ?: return@map a
+                log(LogLevel.WARN, "${a.action}(${a.args}) for \"$heard\" → launch.open $path")
+                PlannedAction(dev.name, "launch.open", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(path)) })
+            }
+            if (fixed != d.actions) d = d.copy(actions = fixed.distinct())
+        }
         // Made-up file addresses (owner: "it embarrassingly failed … downloading a minecraft server jar": the 4B guessed
         // purpurmc.org paths, 404 twice): a download.start address must come from a page or search it read, or the owner.
         run {
@@ -2310,6 +2335,19 @@ class Supervisor(
     private val MY_NAME = Regex("""\b(my name is|my name's|i'?m called|i am called)\s+([\p{Lu}][\p{L}'-]*(?:\s+[\p{Lu}][\p{L}'-]*)?)""", RegexOption.IGNORE_CASE)
     /** filesystem actions whose result "path" is worth a pill (what was made, saved or listed). */
     private val UNSEEN = "_unseen"
+    private val OPEN_FILE = Regex("""\b(open|show)\b.{0,40}\b(file|folder|directory|picture|photo|image|pdf|document|it|that|this|downloads|documents|pictures|desktop)\b""", RegexOption.IGNORE_CASE)
+    private val OPEN_NOUN = Regex("""\b(file|folder|directory|picture|photo|image|pdf|document)\b""", RegexOption.IGNORE_CASE)
+    private val OPEN_WITH = Regex("""\b(with|using|in) (?!(the |my |your )?(folder|file manager|downloads|documents|pictures|desktop|it|there|here)\b)[A-Za-z]""", RegexOption.IGNORE_CASE)
+    private val KNOWN_FOLDER = Regex("""\b(?:my |the )?(downloads|documents|pictures|music|videos|desktop)\b(?: folder)?""", RegexOption.IGNORE_CASE)
+    /** The last file or folder a file action returned (filesystem.search / list / create, saved attachments…). */
+    @Volatile private var lastPath: String? = null
+    @Volatile private var lastPathAt = 0L
+    private fun notePath(o: ActionOutcome) {
+        val d = o.data ?: return
+        val p = jstr(((d["files"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject)?.get("path"))
+            ?: jstr(d["path"]) ?: jstr(d["saved"])?.lineSequence()?.firstOrNull()
+        if (!p.isNullOrBlank()) { lastPath = p; lastPathAt = clock() }
+    }
     private val OPENS_PATH = setOf("filesystem.create", "filesystem.append", "filesystem.download", "filesystem.list", "filesystem.mkdir", "filesystem.move", "filesystem.stat")
     private val OWN_NAME = Regex("""\b(jav|javy|jarvis|jane|janet|janette|jeanette|you ?device|you ?dev+y|jamey|jamy|jamie|jay)\b""", RegexOption.IGNORE_CASE)
     private val NAMES = setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "youdevy", "devvy", "jamey", "jamy", "jamie", "jay", "hey", "yo")

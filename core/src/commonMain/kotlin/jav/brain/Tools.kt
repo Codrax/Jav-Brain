@@ -62,7 +62,7 @@ object ActionHints {
     )
 
     val stringArgs: Map<String, List<String>> = mapOf(
-        "launch.app" to listOf("name"),
+        "launch.app" to listOf("name"), "launch.open" to listOf("path"),
         "knowledge.remember" to listOf("fact"),
         "time.wait" to listOf("seconds"), "time.wait_until" to listOf("condition", "check", "device", "every", "max"),
         "workflows.run" to listOf("name"), "workflows.get" to listOf("name"), "workflows.delete" to listOf("name"),
@@ -132,8 +132,8 @@ object ActionHints {
         "math.calc" to "expression: the calculation, e.g. 17*23, (4+5)/3, sqrt(2), 15% * 80, 2^10, 5!, sin(30) (degrees) -> the exact result. Use it for every calculation; never work out numbers yourself",
         "notify.show" to "title?, text",
         "browser.open" to "url: a web page. Only when the owner wants to see it in their browser (open / show me / go to). To read a page or find something on it (a download link, a fact), use \"this Jav\" web.read",
-        "launch.app" to "name: the app's name, e.g. WhatsApp, Kate, Spotify",
-        "launch.open" to "path",
+        "launch.app" to "name: the app's name, e.g. WhatsApp, Kate, Spotify. Only to start an app the owner names; never to open a file or folder (that's launch.open)",
+        "launch.open" to "path: a file or folder, its full path from an earlier result (~ = home, e.g. ~/Downloads) -> opens it the usual way: a picture in the picture viewer, a document in its app, a folder in the file manager. For: open this file / folder / picture / my Downloads, show it",
         "launch.list" to "query?",
         "clipboard.get" to "", "clipboard.set" to "text",
         "clipboard.share" to "from: the device whose clipboard is copied (\"\" = the one the owner is on; \"copy the phone's clipboard to the computer\" = the phone) -> copied to every other device, text or image. Use it when the owner asks to send / share / copy a clipboard to other devices",
