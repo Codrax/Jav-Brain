@@ -1107,6 +1107,10 @@ class Supervisor(
             if (it.ok && (a.action == "web.read" || a.action == "web.search")) noteLinks(it)
             if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "message.saveattachments" || a.action == "download.start" || a.action == "voice.stop" || a.action == "voice.record")) notePath(it, a.device)
             if (it.ok && a.action in READS_TEXT) noteRead(it)
+            // The newest voice note, wherever it was recorded (owner: "play my latest note" pressed play on the phone's music).
+            if (it.ok && a.action == "voice.status") jstr(it.data?.get("last_note"))?.takeIf { p -> p.isNotBlank() }?.let { p ->
+                lastVoiceNote = a.device to p; lastPath = p; lastPathAt = clock(); synchronized(pathsOn) { pathsOn[p] = a.device } }
+            if (it.ok && a.action == "voice.stop") jstr(it.data?.get("path"))?.let { p -> lastVoiceNote = a.device to p }
         }
 
     // ---- "Read it in full" (owner's log: asked three times for Alex's whole message, the 4B said "Alex said: 'wanna make
@@ -2388,8 +2392,11 @@ class Supervisor(
                 val url = jstr(a.args["url"]).orEmpty()
                 val path = when {
                     a.action == "browser.open" && url.startsWith("file://") -> url.removePrefix("file://").replace("%20", " ")
-                    a.action == "launch.app" -> {
+                    a.action == "launch.app" || a.action == "media.key" || a.action.startsWith("input.") -> {
                         val recent = lastPath.takeIf { clock() - lastPathAt < (if (OPEN_NOUN.containsMatchIn(heard)) 15 else 3) * 60_000 }
+                            // A play key becomes a file only when that file is audio, video or a picture ("play the video" on a site stays).
+                            ?.takeIf { a.action != "media.key" || MEDIA_FILE.containsMatchIn(it) }
+                        if (a.action == "media.key" && recent == null) return@map a
                         // "open the file / picture" = the one just found; "open my downloads (folder)" = that folder.
                         if (recent != null && Regex("(?i)\\b(file|picture|photo|image|pdf|document|recording|note|memo|transcript|it|that|this)\\b").containsMatchIn(heard)) recent else folder ?: recent
                     }
@@ -2400,17 +2407,29 @@ class Supervisor(
                 log(LogLevel.WARN, "${a.action}(${a.args}) for \"$heard\" → launch.open $path")
                 PlannedAction(dev.name, "launch.open", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(path)) })
             }
-            if (fixed != d.actions) d = d.copy(actions = fixed.distinct())
+            // Never typing into a terminal or pressing play for a file (owner: it typed "pavucontrol &"); what's left of it is dropped.
+            val kept = fixed.filter { !(it.action.startsWith("input.") || (it.action == "media.key" && OPEN_NOUN.containsMatchIn(heard))) }
+            if (kept != d.actions) d = d.copy(actions = kept.distinct())
         }
         // "Play the voice note" (owner: "just open it as a normal file, in the default app"): launch.open on the last note
         // recorded on its device, whatever the model planned for it (media keys, an app, a file search).
         if (heard != null && PLAY_NOTE.containsMatchIn(heard) && d.actions.none { it.action == "launch.open" }) {
-            val note = _jobs.value.firstOrNull { it.kind == "recording" && it.state == "done" && it.path != null }
-            val dev = note?.let { n -> _devices.value.firstOrNull { it.name == n.device && "launch.open" in it.actions } }
+            val job = _jobs.value.firstOrNull { it.kind == "recording" && it.state == "done" && it.path != null }
+            val note = job?.let { it.device to it.path!! } ?: lastVoiceNote
+            val dev = note?.let { n -> _devices.value.firstOrNull { it.name == n.first && "launch.open" in it.actions } }
             if (note != null && dev != null) {
-                log(LogLevel.WARN, "play the voice note: launch.open ${note.path}")
-                d = d.copy(actions = listOf(PlannedAction(dev.name, "launch.open", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(note.path)) })),
+                log(LogLevel.WARN, "play the voice note: launch.open ${note.second}")
+                d = d.copy(actions = listOf(PlannedAction(dev.name, "launch.open", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(note.second)) })),
                     possible = true, say = d.say.takeIf { it.isNotBlank() && !Regex("(?i)can't|cannot|unable").containsMatchIn(it) } ?: "Playing it.")
+            } else if (note == null && !afterResults) {
+                // None known yet (Javy restarted): ask the device talked on (else one with voice notes) for its newest note first.
+                val here = heardOn.ifBlank { config.deviceId }
+                val withVoice = _devices.value.filter { it.connected && "voice.status" in it.actions && "launch.open" in it.actions }
+                val v = withVoice.firstOrNull { it.name.equals(here, true) || it.model.equals(here, true) } ?: withVoice.firstOrNull()
+                if (v != null) {
+                    log(LogLevel.WARN, "play the voice note: voice.status on ${v.name} first")
+                    d = d.copy(actions = listOf(PlannedAction(v.name, "voice.status")), then = "continue", possible = true, say = "")
+                }
             }
         }
         // "Analyse / describe this picture" (owner: it kept saying it can't): picture.look on the file just found or saved,
@@ -2677,9 +2696,13 @@ class Supervisor(
     /** filesystem actions whose result "path" is worth a pill (what was made, saved or listed). */
     private val UNSEEN = "_unseen"
     private val LOOK_ASK = Regex("""\b(analy[sz]e|describe|look at|what'?s (in|on)|what is (in|on)|tell me (about|what'?s in)|explain|check out)\b.{0,40}\b(picture|image|photo|pic|it|this|that)\b""", RegexOption.IGNORE_CASE)
-    private val OPEN_FILE = Regex("""\b(open|show|play)\b.{0,40}\b(file|folder|directory|picture|photo|image|pdf|document|recording|voice note|note|memo|transcript|it|that|this|downloads|documents|pictures|desktop)\b""", RegexOption.IGNORE_CASE)
+    /** Opening a file, in the owner's words (owner: "playing an audio file or viewing an image means opening the file"). */
+    private val OPEN_FILE = Regex("""\b(open|show|play|view|watch|listen to|hear)\b.{0,40}\b(file|folder|directory|picture|photo|image|screenshot|pdf|document|recording|voice ?note|note|memo|audio|video|clip|transcript|wav|mp3|m4a|it|that|this|downloads|documents|pictures|desktop)\b""", RegexOption.IGNORE_CASE)
+    /** The device and path of the newest voice note seen (voice.status / voice.stop). */
+    @Volatile private var lastVoiceNote: Pair<String, String>? = null
     private val PLAY_NOTE = Regex("""\b(play|listen to|open)\b.{0,30}\b(voice ?note|recording|memo|note)\b""", RegexOption.IGNORE_CASE)
-    private val OPEN_NOUN = Regex("""\b(file|folder|directory|picture|photo|image|pdf|document|recording|voice note|memo|transcript)\b""", RegexOption.IGNORE_CASE)
+    private val OPEN_NOUN = Regex("""\b(file|folder|directory|picture|photo|image|screenshot|pdf|document|recording|voice ?note|note|memo|audio|transcript|wav|mp3|m4a)\b""", RegexOption.IGNORE_CASE)
+    private val MEDIA_FILE = Regex("""(?i)\.(wav|mp3|m4a|ogg|opus|flac|aac|mp4|mkv|webm|mov|avi|jpe?g|png|gif|webp|bmp|heic)$""")
     private val OPEN_WITH = Regex("""\b(with|using|in) (?!(the |my |your )?(folder|file manager|downloads|documents|pictures|desktop|it|there|here)\b)[A-Za-z]""", RegexOption.IGNORE_CASE)
     private val KNOWN_FOLDER = Regex("""\b(?:my |the )?(downloads|documents|pictures|music|videos|desktop)\b(?: folder)?""", RegexOption.IGNORE_CASE)
     /** The last file or folder a file action returned (filesystem.search / list / create, saved attachments…). */

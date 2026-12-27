@@ -433,3 +433,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   (they follow what's playing). PreferHereTest.
 - email.send / reply carry `assistant` = `config.name` (else "Jav") for the email module's footer (owner: "Email sent by [assistant
   name], Get your own Jav Assistant from https://go.codrutsoft.com/jav").
+- **Playing / viewing = opening the file** (owner: "play my latest note" pressed play on the phone's music, then it typed
+  "pavucontrol &" in a terminal; "playing an audio file or viewing an image means opening the file"): OPEN_FILE also takes play /
+  view / watch / listen to + note / audio / video / picture …; launch.app, media.key (only for an audio / video / picture file) and
+  input.* become launch.open on the file just named, input.* is dropped. PLAY_NOTE with no recording this run asks voice.status on
+  the device talked on first (`lastVoiceNote`, the newest note in its folder) and opens that. PreferHereTest.playingANoteOpensIt.
