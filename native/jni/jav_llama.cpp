@@ -131,6 +131,12 @@ JNIEXPORT void JNICALL Java_jav_brain_LlamaNative_free(JNIEnv *, jobject, jlong 
     delete j;
 }
 
+JNIEXPORT jint JNICALL Java_jav_brain_LlamaNative_countTokens(JNIEnv * env, jobject, jlong h, jstring jtext) {
+    auto * j = reinterpret_cast<Jav *>(h);
+    if (!j) return -1;
+    return (jint) tokenize(j->vocab, jstr(env, jtext), llama_vocab_get_add_bos(j->vocab)).size();
+}
+
 JNIEXPORT jstring JNICALL Java_jav_brain_LlamaNative_systemInfo(JNIEnv * env, jobject) {
     return env->NewStringUTF(llama_print_system_info());
 }
@@ -170,7 +176,9 @@ JNIEXPORT jstring JNICALL Java_jav_brain_LlamaNative_complete(
         llama_memory_clear(mem, true);
         j->conv_state.clear(); j->conv.clear();
         auto toks = tokenize(j->vocab, prefix, llama_vocab_get_add_bos(j->vocab));
-        if (!feed(j, toks)) err = "prefix decode failed";
+        if ((int) toks.size() + maxTokens > (int) llama_n_ctx(j->ctx))
+            err = "the instructions are too long for the context window (" + std::to_string(toks.size()) + " tokens of " + std::to_string(llama_n_ctx(j->ctx)) + ")";
+        else if (!feed(j, toks)) err = "prefix decode failed (" + std::to_string(toks.size()) + " tokens)";
         else {
             j->prefix = prefix;
             j->prefix_tokens = n_past = (int) toks.size();

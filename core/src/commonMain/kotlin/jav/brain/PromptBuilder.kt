@@ -2,7 +2,29 @@ package jav.brain
 
 /** Builds the supervisor prompt and the output grammar. */
 object PromptBuilder {
-    fun system(cfg: BrainConfig, knowledge: Knowledge, devices: List<DeviceInfo>): String = buildString {
+    /**
+     * The system prompt, shortened only as far as it must be to leave [room] tokens of [cfg]'s context window for the
+     * conversation and the reply: first an action listed on several devices is described once (later only its name),
+     * then the hints lose their "For:" phrases, then their results, then everything but the names.
+     */
+    suspend fun fitted(cfg: BrainConfig, knowledge: Knowledge, devices: List<DeviceInfo>, room: Int = 1_200,
+                       count: suspend (String) -> Int = { ConversationMemory.estimate(it) }): Fitted {
+        val limit = cfg.model.contextSize - cfg.model.maxTokens - room
+        var last = ""
+        var tokens = 0
+        for (level in 0..4) {
+            last = system(cfg, knowledge, devices, level)
+            tokens = count(last)
+            if (cfg.model.contextSize <= 0 || tokens <= limit) return Fitted(last, level, true, tokens)
+        }
+        return Fitted(last, 4, false, tokens)
+    }
+
+    /** [tokens]: counted by the model when it could, else estimated. */
+    class Fitted(val text: String, val level: Int, val fits: Boolean, val tokens: Int)
+
+    /** [level]: 0 = every action in full; 1+ = an action already described on another device by name only; 2+ = see [ActionHints.describe]. */
+    fun system(cfg: BrainConfig, knowledge: Knowledge, devices: List<DeviceInfo>, level: Int = 0): String = buildString {
         val owner = cfg.ownerName.ifBlank { "the owner" }
         appendLine("You are ${cfg.name}, a voice assistant living on $owner's devices.")
         // The 2B mixed them up both ways: "what's my name?" → "My name is Codrut", "what's your name?" → "Codrut".
@@ -59,9 +81,17 @@ object PromptBuilder {
         val usable = devices.filter { it.connected && it.actions.isNotEmpty() }
         if (usable.isEmpty()) appendLine("No devices are connected: you can't do anything on a device right now; say so if asked.")
         else {
-            appendLine("Devices and their actions (\"my PC\" / \"my computer\" means a computer, \"my phone\" the phone; use the device's exact name):")
+            appendLine("Devices and their actions (\"my PC\" / \"my computer\" means a computer, \"my phone\" the phone; use the device's exact name)" +
+                (if (level > 0) ". An action named again without details takes the same arguments as where it's described:" else ":"))
+            val described = HashSet<String>()
             for (d in usable) {
-                val acts = d.actions.filter { it !in ActionHints.hidden }.map(ActionHints::describe)
+                val acts = d.actions.filter { it !in ActionHints.hidden }.map { a ->
+                    when {
+                        level == 0 -> ActionHints.describe(a)
+                        !described.add(a) -> a
+                        else -> ActionHints.describe(a, level - 1)
+                    }
+                }
                 val what = if (d.kind == "self") "you yourself" else if (d.kind == "Jav") {
                     // Which of the owner's devices that Jav runs on: "my phone" → the Jav on the phone.
                     val host = usable.firstOrNull { it.kind != "Jav" && (it.name.equals(d.model, true) || it.model.equals(d.model, true)) }

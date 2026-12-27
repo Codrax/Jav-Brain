@@ -65,6 +65,29 @@ class Supervisor(
     private val digest = KnowledgeDigest({ llm }, { config.model.contextSize / 8 }, digestCache, scope, ::log)
     private fun withDigest(k: Knowledge) = k.copy(facts = digest.linesFor(k))
 
+    @Volatile private var promptLevel = 0
+    /** The last fit, reused while the full prompt is the same (counting tokens takes the model's lock). */
+    @Volatile private var lastFit: Pair<String, PromptBuilder.Fitted>? = null
+    /** The system prompt, shortened as far as the context window needs (`PromptBuilder.fitted`, counted by the model
+     *  when it's loaded: the 3.2 characters a token estimate is cautious); a change is logged once. */
+    private suspend fun systemPrompt(k: Knowledge, devices: List<DeviceInfo>): String = fitSystem(k, devices).text
+
+    private suspend fun fitSystem(k: Knowledge, devices: List<DeviceInfo>): PromptBuilder.Fitted {
+        val full = PromptBuilder.system(config, k, devices)
+        lastFit?.let { (key, f) -> if (key == full) return f }
+        val f = PromptBuilder.fitted(config, k, devices) { t -> llm.countTokens(t).takeIf { it >= 0 } ?: ConversationMemory.estimate(t) }
+        lastFit = full to f
+        val level = if (f.fits) f.level else -1
+        if (level != promptLevel) {
+            promptLevel = level
+            when {
+                level < 0 -> log(LogLevel.WARN, "the instructions don't fit the context window (${config.model.contextSize} tokens) even with the actions shortened: link fewer devices or use a larger context")
+                level > 0 -> log(LogLevel.INFO, "the device list is shortened to fit the context window (${f.tokens} of ${config.model.contextSize} tokens, level $level)")
+            }
+        }
+        return f
+    }
+
     private val _turns = MutableStateFlow<List<Turn>>(emptyList())
     /** Newest first. */
     val turns: StateFlow<List<Turn>> = _turns.asStateFlow()
@@ -355,7 +378,7 @@ class Supervisor(
             refreshDevices(force = true)
             // Read the system prompt now, so the first utterance doesn't wait for it.
             val t0 = clock()
-            runCatching { llm.warm(PromptBuilder.system(config, withDigest(knowledge.current()), allDevices())) }
+            runCatching { llm.warm(systemPrompt(withDigest(knowledge.current()), allDevices())) }
             log(LogLevel.DEBUG, "system prompt ready in ${clock() - t0} ms")
         }
         log(LogLevel.INFO, "Brain ready · ${llm.name}")
@@ -1012,9 +1035,10 @@ class Supervisor(
             Msg("user", "$ctx$fresh\nTranscript: \"$it\"")
         }
         val newMsgs = listOfNotNull(sent) + extra
-        val system = PromptBuilder.system(config, withDigest(k), devices)
+        val fit = fitSystem(withDigest(k), devices)
+        val system = fit.text
         // Fit the conversation into the context window: system + conversation + new message + the reply.
-        val budget = config.model.contextSize - config.model.maxTokens - ConversationMemory.estimate(system) - ConversationMemory.estimate(newMsgs) - 200
+        val budget = config.model.contextSize - config.model.maxTokens - fit.tokens - ConversationMemory.estimate(newMsgs) - 200
         val before = memory.summaryLines
         if (!memory.fit(budget)) log(LogLevel.WARN, "the current exchange alone is near the context limit")
         if (memory.summaryLines != before) log(LogLevel.INFO, "compressed the conversation: ${memory.summaryLines} earlier exchanges summarized")

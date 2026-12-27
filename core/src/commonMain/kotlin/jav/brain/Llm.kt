@@ -25,6 +25,8 @@ data class LlmResult(
 interface Llm : AutoCloseable {
     /** Evaluate (and cache) a system prompt ahead of time. */
     suspend fun warm(system: String) {}
+    /** [text]'s length in this model's tokens, or -1 when it can't tell (not loaded, a remote model): then it's estimated. */
+    suspend fun countTokens(text: String): Int = -1
     val name: String
     val ready: Boolean
 

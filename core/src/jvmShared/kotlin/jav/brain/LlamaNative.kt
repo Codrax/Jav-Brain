@@ -26,6 +26,7 @@ object LlamaNative {
     external fun init(modelPath: String, nCtx: Int, nThreads: Int, gpuLayers: Int): Long
     external fun free(handle: Long)
     external fun systemInfo(): String
+    external fun countTokens(handle: Long, text: String): Int
     external fun complete(handle: Long, prefix: String, suffix: String, grammar: String, maxTokens: Int, temperature: Float, callback: PieceCallback): String
     external fun visionInit(handle: Long, mmprojPath: String, useGpu: Boolean, nThreads: Int, maxImageTokens: Int): Long
     external fun visionFree(vision: Long)
@@ -55,6 +56,9 @@ class LocalLlm private constructor(private var handle: Long, private val modelFi
         private set
     @Volatile var lastCache = ""
         private set
+
+    override suspend fun countTokens(text: String): Int =
+        lock.withLock { if (handle == 0L) -1 else withContext(Dispatchers.Default) { LlamaNative.countTokens(handle, ChatMl.system(text)) } }
 
     override suspend fun warm(system: String) {
         lock.withLock { withContext(Dispatchers.Default) { LlamaNative.complete(handle, ChatMl.system(system), "", "", 0, 0f) { true } } }

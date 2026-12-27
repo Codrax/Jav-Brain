@@ -290,4 +290,22 @@ object ActionHints {
     )
 
     fun describe(action: String) = action + "(" + (args[action] ?: "") + ")"
+
+    /**
+     * Shorter hints for a small context window (the phone's 8k: with every module linked the full list alone was
+     * ~10k tokens and the model failed with "prefix decode failed"). 1 = without the "For: …" phrases,
+     * 2 = the arguments only (no "-> result"), 3 = the name only.
+     */
+    fun describe(action: String, detail: Int): String {
+        val h = args[action] ?: ""
+        return when {
+            detail <= 0 -> describe(action)
+            detail >= 3 || h.isBlank() -> action
+            else -> {
+                var t = h.substringBefore(" For:").trimEnd('.', ' ')
+                if (detail >= 2) t = t.substringBefore("->").trimEnd(',', ' ')
+                "$action($t)"
+            }
+        }
+    }
 }

@@ -51,6 +51,11 @@ class IdleLlm(private val open: () -> Llm, @Volatile var idleMs: Long, private v
     }
 
     override suspend fun warm(system: String) = using { it.warm(system) }
+    /** Only while loaded: counting never loads the model. */
+    override suspend fun countTokens(text: String): Int {
+        val l = lock.withLock { inner?.also { inUse++ } } ?: return -1
+        try { return l.countTokens(text) } finally { lock.withLock { inUse-- } }
+    }
     override suspend fun complete(prompt: Prompt, grammar: String?, maxTokens: Int, temperature: Float, onText: (String) -> Boolean): LlmResult =
         using { it.complete(prompt, grammar, maxTokens, temperature, onText) }
     override suspend fun see(image: ByteArray, question: String): String = using { it.see(image, question) }
