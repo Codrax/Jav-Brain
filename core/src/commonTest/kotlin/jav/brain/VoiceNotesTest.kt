@@ -68,4 +68,39 @@ class VoiceNotesTest {
         assertEquals("launch.open {\"path\":\"$note\"}", gw.calls.last())
         b.close()
     }
+
+    // Owner: "it starts the record then immediately stops it".
+    @Test fun startingDoesNotStop() {
+        val gw = Gw(note)
+        val b = brain(gw, listOf(
+            """{"addressed": true, "say": "Recording.", "actions": [{"device": "desktop", "action": "voice.record", "args": {"folder": ""}}], "then": "continue"}""",
+            """{"addressed": true, "say": "Saved.", "actions": [{"device": "desktop", "action": "voice.stop", "args": {}}], "then": "listen"}""",
+        ))
+        b.input("Jav, start recording a voice note"); b.waitDone(1)
+        runBlocking { delay(300) }
+        assertEquals(listOf("voice.record {\"folder\":\"\"}"), gw.calls)
+        assertTrue(gw.recording)
+        b.close()
+    }
+
+    // Owner: "start recording a voice note on my phone" read the SMS and said "Recording started on your phone".
+    @Test fun onThePhoneOrSaysItCant() {
+        val calls = mutableListOf<String>()
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(
+                DeviceInfo("pc", "desktop", "linux", true, listOf("voice"), listOf("voice.record", "voice.stop", "voice.status")),
+                DeviceInfo("ph", "phone", "android", true, listOf("android-message"), listOf("android-message.list")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome { calls += "$uuid $action"; return ActionOutcome("", action, true, JsonObject(emptyMap())) }
+        }
+        var n = 0
+        val b = Supervisor(BrainConfig(deviceId = "desktop", speculative = false), FakeLlm { listOf(
+            """{"addressed": true, "say": "Recording started on your phone.", "actions": [{"device": "phone", "action": "android-message.list", "args": {}}], "then": "listen"}""").getOrElse(n++) {
+            """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}""" } },
+            { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, object : OutputSink { override suspend fun emit(d: OutputDirective) {} },
+            { System.currentTimeMillis() }, { "now" }).also { it.start() }
+        b.input("Jav, start recording a voice note on my phone"); b.waitDone(1)
+        assertTrue(calls.isEmpty(), "nothing run: $calls")
+        assertTrue(b.turns.value.first { it.status == "done" }.decision!!.say.startsWith("I can't record voice notes on your phone"))
+        b.close()
+    }
 }

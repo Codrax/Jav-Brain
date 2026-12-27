@@ -1589,6 +1589,7 @@ class Supervisor(
         val d = r.data ?: return
         when (action) {
             "voice.record" -> {
+                recordTurn = currentU?.turnId ?: -1
                 val name = d.s("name") ?: "Voice note"
                 val job = BackgroundJob("${dev.uuid}/rec/${d.s("path") ?: name}", "recording", dev.name, d.s("path") ?: name, name,
                     path = d.s("path"), turnId = currentU?.turnId ?: 0, startedAt = clock())
@@ -2168,6 +2169,46 @@ class Supervisor(
             then = "continue", possible = true, say = d.say.takeIf { it.isNotBlank() && !CLAIM.containsMatchIn(it) && !Regex("(?i)can't|cannot|unable|don't have").containsMatchIn(it) } ?: "Checking your messages.")
     }
 
+    /**
+     * Voice notes by the owner's words (owner: "it starts the record then immediately stops it"; "on my phone" was answered
+     * "Recording started" after an SMS read): "start recording / record a voice note" is voice.record on the device named
+     * (phone / computer) or the one talked on, and the turn ends there; voice.stop / discard only on stop / discard words.
+     */
+    private val REC_START = Regex("""\b((start|begin)( a)?( new)? (voice )?(recording|voice ?note|memo)|record (me )?(a |an )?(voice ?note|memo|audio|note|this)|(take|make) (a )?voice ?(note|memo))\b""", RegexOption.IGNORE_CASE)
+    private val REC_STOP = Regex("""\b((stop|end|finish|pause)( the)?( voice)? (recording|note|memo)|(stop|end) it|(done|finished) recording|that's (it|all)|save (it|the (recording|note)))\b""", RegexOption.IGNORE_CASE)
+    private val REC_DISCARD = Regex("""\b(discard|delete|throw (it )?away|scrap|bin|trash|cancel|remove)\b""", RegexOption.IGNORE_CASE)
+    /** The turn that started the last recording (so a later step of it doesn't start or stop another). */
+    @Volatile private var recordTurn = -1L
+    private fun recordedThisTurn() = currentU?.turnId?.let { it == recordTurn } == true
+    private fun voiceAsked(d: Decision, heard: String): Decision {
+        var out = d
+        // Never stop or discard a note on words that don't say so (the model added a stop step after starting one).
+        val dropped = out.actions.filter { (it.action == "voice.stop" && !REC_STOP.containsMatchIn(heard) && !REC_DISCARD.containsMatchIn(heard)) ||
+            (it.action == "voice.discard" && !REC_DISCARD.containsMatchIn(heard)) }
+        if (dropped.isNotEmpty()) {
+            log(LogLevel.WARN, "voice: dropped ${dropped.map { it.action }} for \"$heard\"")
+            out = out.copy(actions = out.actions - dropped.toSet())
+            if (out.actions.isEmpty() && recordedThisTurn()) out = out.copy(say = "Recording. Say stop recording when you're done.", then = "listen")
+        }
+        if (!REC_START.containsMatchIn(heard) || REC_STOP.containsMatchIn(heard)) return out
+        if (out.actions.any { it.action == "voice.record" }) return out.copy(then = "listen")
+        if (recordedThisTurn()) return out
+        val word = DEVICE_WORD.find(heard)?.value?.lowercase()
+        val want = when (word) { null -> null; "phone", "mobile", "tablet" -> "phone"; else -> "computer" }
+        val withVoice = _devices.value.filter { it.connected && "voice.record" in it.actions }
+        val dev = if (want != null) withVoice.firstOrNull { it.kind == want }
+            else withVoice.firstOrNull { it.name.equals(workflowDevice("", "voice.record"), true) } ?: withVoice.singleOrNull()
+        if (dev == null) {
+            val where = if (want == "phone") "your phone" else if (want != null) "the computer" else "this device"
+            log(LogLevel.WARN, "voice: no device with voice.record for \"$heard\"")
+            return out.copy(actions = emptyList(), then = "listen", possible = false,
+                say = "I can't record voice notes on $where right now: Javy's voice notes aren't available there.")
+        }
+        log(LogLevel.INFO, "voice: record on ${dev.name}")
+        return out.copy(actions = listOf(PlannedAction(dev.name, "voice.record", buildJsonObject { put("folder", kotlinx.serialization.json.JsonPrimitive("")) })),
+            then = "listen", possible = true, say = "Recording" + (if (want != null) " on ${if (want == "phone") "your phone" else "the computer"}" else "") + ".")
+    }
+
     private fun mailOrChat(d: Decision, heard: String): Decision {
         val mail = MAIL_WORD.containsMatchIn(heard)
         // "Send a message / chat to …" is a chat message, never an email (owner); only mail words make it an email.
@@ -2383,6 +2424,7 @@ class Supervisor(
         // should work too"): the owner's words name one, the model picked the other's action → swapped; chat or mail words
         // and no action of that kind at all → its list.
         if (heard != null && d.addressed && !afterResults) d = mailOrChat(codeAsked(recapAsked(d, heard), heard), heard)
+        if (heard != null && d.addressed) d = voiceAsked(d, heard.substringBefore('\n'))
         if (heard != null && !afterResults) d = dropRepeats(d, heard)
         // "What's your name?" is about Jav: an answer without Jav's name gave the owner's name (2B).
         if (heard != null && d.addressed && YOUR_NAME.containsMatchIn(heard)) {
@@ -2938,9 +2980,39 @@ class Supervisor(
         val composed = if (copies.isEmpty() && COMPOSE.containsMatchIn(heardTextNow)) composedText(d.say)?.let { text ->
             listOf(Suggestion("Copy", "copy", args = buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive(text)) }))
         }.orEmpty() else emptyList()
-        val top = links.take(3) + copies + composed
+        val specific = if (copies.isEmpty() && composed.isEmpty()) specificValue(heardTextNow, d.say, outcomes)?.let { v ->
+            listOf(Suggestion("Copy", "copy", args = buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive(v)) }))
+        }.orEmpty() else emptyList()
+        val top = links.take(3) + copies + composed + specific
         return top + replies.take(6 - top.size)
     }
+
+    /**
+     * Something specific read out (owner: "when I ask it to read something specific, like a 2FA code, a copy pill should
+     * appear"): a one-time code a result named (SMS `code`) that the answer says, else, when the owner asked for a code,
+     * link, email address or phone number, the one value of that kind in the answer.
+     */
+    private fun specificValue(heard: String, say: String, outcomes: List<ActionOutcome>): String? {
+        fun codes(e: kotlinx.serialization.json.JsonElement?): List<String> = when (e) {
+            is JsonObject -> listOfNotNull(jstr(e["code"])) + e.values.flatMap(::codes)
+            is kotlinx.serialization.json.JsonArray -> e.flatMap(::codes)
+            else -> emptyList()
+        }
+        val digits = say.replace(Regex("(?<=\\d)[ -](?=\\d)"), "")
+        outcomes.filter { it.ok }.flatMap { codes(it.data) }.distinct().firstOrNull { it in digits }?.let { return it }
+        val kind = SPECIFIC_ASK.find(heard)?.value?.lowercase() ?: return null
+        val isCode = !Regex("link|url|mail|phone").containsMatchIn(kind) && (kind != "number")
+        val pattern = when {
+            kind.contains("link") || kind.contains("url") -> Regex("""https?://[^\s)\]]+""")
+            kind.contains("mail") -> Regex("""[\w.+-]+@[\w-]+(\.[\w-]+)+""")
+            !isCode -> Regex("""\+?\d[\d ()-]{5,}\d""")
+            else -> Regex("""(?<![\w-])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4,30}(?![\w-])""")
+        }
+        val src = if (isCode) digits else say
+        val found = pattern.findAll(src).map { it.value.trimEnd('.', ',', '!', '?') }.distinct().toList()
+        return found.singleOrNull()
+    }
+    private val SPECIFIC_ASK = Regex("""\b(2fa|otp|(verification|login|sign[ -]?in|security|confirmation|auth\w*|one[ -]time|tracking|order|booking|reference|promo|discount|coupon) (code|number)|code|pin|link|url|e-?mail address|phone number|number)\b""", RegexOption.IGNORE_CASE)
 
     /** Runs an "action" suggestion pill (open a found file on its device). */
     suspend fun runSuggestion(s: Suggestion): ActionOutcome? {

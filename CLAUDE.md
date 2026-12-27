@@ -406,3 +406,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - **SMS codes** (owner: "I received a 2fa code … give it to me"): android-message.list has a real hint (from, search, minutes,
   limit; results say "3 min ago" and `code`). "2FA / verification / login code / the code I just got" (CODE_ASK) with no message
   read planned → android-message.list {minutes 30, limit 5} on the phone (`codeAsked`), then the model reads out the code. SmsCodeTest.
+- **Copy what was asked for** (owner: "when I ask it to read something specific, like a 2FA code, a copy pill should appear"):
+  `specificValue` → a "Copy" pill: a result's one-time `code` the answer says, else, when the owner asked for a code / PIN /
+  tracking or order number, link, email address or phone number, the one value of that kind in the answer (none if several).
+- **Voice notes by words** (owner: "it starts the record then immediately stops it"; "on my phone" got "Recording started" after
+  an SMS read): `voiceAsked` on every step: voice.stop only on stop words (REC_STOP), voice.discard only on discard words;
+  "start recording / record a voice note" (REC_START) = voice.record on the device named (phone / computer) or the one talked on,
+  and the turn ends there; no device with voice.record → said plainly, nothing run.
