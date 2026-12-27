@@ -1000,3 +1000,46 @@ class SuggestionTest {
         assertTrue("replies ::=" in PromptBuilder.grammar(emptyList(), replies = true))
     }
 }
+
+class MailOrChatTest {
+    private class Gw : DeviceGateway {
+        val calls = mutableListOf<String>()
+        override suspend fun devices() = listOf(
+            DeviceInfo("m", "email", "email", true, listOf("email"), listOf("email.viewemails", "email.read")),
+            DeviceInfo("c", "matrix", "matrix", true, listOf("message"), listOf("message.viewchats", "message.readchat")))
+        override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+            calls += action; return ActionOutcome("", action, true, buildJsonObject { put("items", JsonPrimitive(0)) })
+        }
+    }
+
+    private fun run(heard: String, reply: String): Gw {
+        val gw = Gw()
+        var n = 0
+        val b = Supervisor(BrainConfig(), FakeLlm { if (n++ == 0) reply else """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}""" },
+            { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, object : OutputSink { override suspend fun emit(d: OutputDirective) {} },
+            { System.currentTimeMillis() }, { "now" }).also { it.start() }
+        b.onEvent(BrainEvent("transcript", "s", text = heard))
+        runBlocking { withTimeout(5_000) { while (b.turns.value.isEmpty() || b.turns.value.any { it.status in setOf("thinking", "acting") }) delay(10) } }
+        return gw
+    }
+
+    @Test fun chatsAreNotEmail() {
+        val gw = run("Jav, check my chats", """{"addressed": true, "say": "Checking.", "actions": [{"device": "email", "action": "email.viewemails", "args": {}}], "then": "continue"}""")
+        assertEquals(listOf("message.viewchats"), gw.calls)
+    }
+
+    @Test fun checkMyChatsWithNoAction() {
+        val gw = run("Jav, check my chats", """{"addressed": true, "say": "Sure.", "actions": [], "then": "listen"}""")
+        assertEquals(listOf("message.viewchats"), gw.calls)
+    }
+
+    @Test fun emailIsNotChats() {
+        val gw = run("Jav, any new emails?", """{"addressed": true, "say": "Checking.", "actions": [{"device": "matrix", "action": "message.viewchats", "args": {}}], "then": "continue"}""")
+        assertEquals(listOf("email.viewemails"), gw.calls)
+    }
+
+    @Test fun talkingIsNotChats() {
+        val gw = run("Jav, can we chat a bit?", """{"addressed": true, "say": "Sure, what about?", "actions": [], "then": "listen"}""")
+        assertTrue(gw.calls.isEmpty())
+    }
+}

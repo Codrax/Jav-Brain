@@ -1637,6 +1637,46 @@ class Supervisor(
      * Small models sometimes say "Calling 0712…" with no action at all. Catch claims of doing something that
      * aren't backed by an action, and say the truth instead. Also: nothing to wait for without actions.
      */
+    private fun mailOrChat(d: Decision, heard: String): Decision {
+        val mail = MAIL_WORD.containsMatchIn(heard); val chat = CHAT_WORD.containsMatchIn(heard)
+        if (mail == chat) return d   // both or neither: the model's call
+        val want = if (mail) "email." else "message."
+        fun dev(action: String) = _devices.value.firstOrNull { it.connected && action in it.actions }
+        fun str(a: PlannedAction, k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        fun build(action: String, vararg kv: Pair<String, String>): PlannedAction? = dev(action)?.let { dv ->
+            PlannedAction(dv.name, action, buildJsonObject { kv.forEach { (k, v) -> if (v.isNotEmpty()) put(k, kotlinx.serialization.json.JsonPrimitive(v)) } })
+        }
+        val swapped = d.actions.map { a ->
+            val other = if (mail) when (a.action) {
+                "message.viewchats" -> build("email.viewemails", "search" to str(a, "search"), "account" to str(a, "account"), "unread" to str(a, "unread"))
+                "message.readchat" -> build("email.read", "email" to str(a, "chat"), "account" to str(a, "account"))
+                "message.markallasread" -> build("email.markallasread", "account" to str(a, "account"))
+                "message.viewaccounts" -> build("email.viewaccounts")
+                else -> null
+            } else when (a.action) {
+                "email.viewemails" -> build("message.viewchats", "search" to str(a, "search"), "account" to str(a, "account"), "unread" to str(a, "unread"))
+                "email.read" -> build("message.readchat", "chat" to str(a, "email"), "account" to str(a, "account"))
+                "email.markallasread" -> build("message.markallasread", "account" to str(a, "account"))
+                "email.viewaccounts" -> build("message.viewaccounts")
+                else -> null
+            }
+            other?.also { log(LogLevel.WARN, "${a.action} for \"$heard\" → ${it.action}") } ?: a
+        }
+        var out = if (swapped != d.actions) d.copy(actions = swapped) else d
+        // "Check my chats" / "any new emails?" with no action of that kind (nothing, or the phone's SMS list): the list.
+        // Only on asking words ("check my chats", "any new emails"): "can we chat a bit?" stays a chat with Jav.
+        if ((if (mail) MAIL_ASK else CHAT_ASK).containsMatchIn(heard) &&
+            out.actions.none { it.action.startsWith(want) } && out.actions.none { it.action in MUTATING_GUESS }) {
+            val list = if (mail) build("email.viewemails", "unread" to if (UNREAD_WORD.containsMatchIn(heard)) "true" else "")
+                else build("message.viewchats", "unread" to if (UNREAD_WORD.containsMatchIn(heard)) "true" else "")
+            if (list != null && (out.actions.isEmpty() || out.actions.all { it.action == "android-message.list" || it.action.startsWith(if (mail) "message." else "email.") })) {
+                log(LogLevel.WARN, "\"$heard\": ${out.actions.joinToString { it.action }.ifEmpty { "no action" }} → ${list.action}")
+                out = out.copy(actions = listOf(list), then = "continue", possible = true, say = if (mail) "Checking your email." else "Checking your chats.")
+            }
+        }
+        return out
+    }
+
     private fun guard(d0: Decision, afterResults: Boolean = false, heard: String? = null, heardOn: String = "", ownerStep: Boolean = false): Decision {
         var d = d0
         // "Be quiet for 10 minutes" is app.quiet, not app.mute (owner: the countdown never showed; a small model muted
@@ -1728,6 +1768,10 @@ class Supervisor(
                 else d.copy(actions = kept, say = "I didn't delete anything. Tell me which fact to forget.")
             }
         }
+        // Emails and chats are different things (owner: "Jav should differentiate messages / emails; check my chats
+        // should work too"): the owner's words name one, the model picked the other's action → swapped; chat or mail words
+        // and no action of that kind at all → its list.
+        if (heard != null && d.addressed && !afterResults) d = mailOrChat(d, heard)
         if (heard != null && !afterResults) d = dropRepeats(d, heard)
         // "What's your name?" is about Jav: an answer without Jav's name gave the owner's name (2B).
         if (heard != null && d.addressed && YOUR_NAME.containsMatchIn(heard)) {
@@ -2002,6 +2046,13 @@ class Supervisor(
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
     private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
     private val SEND_ACTIONS = setOf("email.send", "email.reply", "message.send")
+    private val MAIL_WORD = Regex("""\b(e-?mails?|mail|mails|inbox|gmail|outlook|hotmail)\b""", RegexOption.IGNORE_CASE)
+    private val CHAT_WORD = Regex("""\b(chats?|matrix|element|dms?|direct messages?|group chats?|chat rooms?)\b""", RegexOption.IGNORE_CASE)
+    private val MAIL_ASK = Regex("""\b((my|the|new|unread|any|check|read|open|latest|last)\s+(\w+\s+)?(e-?mails?|mails?|inbox)|e-?mails|inbox|gmail)\b""", RegexOption.IGNORE_CASE)
+    private val CHAT_ASK = Regex("""\b((my|the|new|unread|any|check|read|open|latest|last)\s+(\w+\s+)?(chats?|dms?|direct messages|group chats?)|chats|matrix|element)\b""", RegexOption.IGNORE_CASE)
+    private val UNREAD_WORD = Regex("""\b(new|unread|unseen|anything new)\b""", RegexOption.IGNORE_CASE)
+    /** Actions the mail / chat fallback never replaces (the owner asked for something else that changes things). */
+    private val MUTATING_GUESS = setOf("email.send", "email.reply", "message.send", "email.archive", "knowledge.remember", "workflows.run")
     /** Set on a send the owner allowed; the brain strips it from what the model sees, the module ignores it. */
     private val CONFIRMED = "_confirmed"
     private val BROWSER_WORD = Regex("""\b(browser|open|show me|tab|chrome|firefox|waterfox|visit|go to|navigate to|take me to|bring up|pull up)\b""", RegexOption.IGNORE_CASE)
