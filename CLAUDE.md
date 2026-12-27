@@ -102,7 +102,7 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - **Who answers a shared wake word:** on a VA wake event the brain claims it at the proxy with the wake score
   (VPU passes it). Losing → the session is quiet: no thinking, no output, the VA session is ended. Proxy
   unreachable or alone → this brain answers.
-- Context: `contextSize` 0 = auto: 16384 on the PC, 12288 on the phone (old saved 4096 → auto; 8192 until every module was linked: the instructions no longer fit with the action hints).
+- Context: `contextSize` 0 = auto: 16384 on the PC, 8192 on the phone (old saved 4096 → auto; the auto value is saved as 0). 12288 on the phone, so every action hint fits, got Javy killed by the low-memory killer (bigger cached prompt states): the prompt is shortened instead (`PromptBuilder.fitted`).
 - Android: the model is NOT in the APK (1.3 GB); `pushModel` puts it in `/sdcard/Android/data/com.codrutsoft.jav.brain/files/models/`.
   App ID `com.codrutsoft.jav.brain` for debug and release. 4 threads (3–6 measured the same on the S23).
 - Desktop GPU: `buildNative` builds llama.cpp with Vulkan when `/usr/include/vulkan/vulkan.h` and `glslc` exist

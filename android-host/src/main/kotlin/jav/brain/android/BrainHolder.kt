@@ -138,7 +138,8 @@ object BrainHolder {
 
     fun loadConfig(context: Context): BrainConfig {
         val json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CONFIG, null)
-        // Context: auto = 12288 on the phone (8192 until every module was linked: the instructions alone no longer fit).
+        // Context: auto = 8192 on the phone. 12288 (so every action hint fits) got Javy killed by the low-memory killer
+        // on the S23 (the cached prompt states grow with it); the prompt is shortened to fit instead.
         val cfg = (json?.let { runCatching { BrainJson.decodeFromString(BrainConfig.serializer(), it) }.getOrNull() } ?: BrainConfig()).upgraded().withContext(AUTO_CONTEXT)
         return if (cfg.deviceId.isBlank()) cfg.copy(deviceId = "${Build.MANUFACTURER} ${Build.MODEL}") else cfg
     }
@@ -151,5 +152,5 @@ object BrainHolder {
     /** The auto context is saved as auto (0): saving the filled-in number froze the old auto 8192 like an owner's choice. */
     private fun BrainConfig.autoContextKept() = if (model.contextSize == AUTO_CONTEXT) copy(model = model.copy(contextSize = 0)) else this
 
-    private const val AUTO_CONTEXT = 12_288
+    private const val AUTO_CONTEXT = 8_192
 }
