@@ -937,8 +937,10 @@ class Supervisor(
         return actOnce(a.copy(args = JsonObject(a.args + (CONFIRMED to kotlinx.serialization.json.JsonPrimitive(true)))))
     }
 
-    private suspend fun actOnce(a0: PlannedAction): ActionOutcome {
+    private suspend fun actOnce(a00: PlannedAction): ActionOutcome {
         currentU?.committed = true
+        // Dates added up past the month's end (2026-12-33) roll over (DateFix).
+        val a0 = DateFix.args(a00.args).let { if (it == a00.args) a00 else a00.copy(args = it).also { f -> log(LogLevel.INFO, "${a00.action}: dates rolled over ${f.args}") } }
         val a = when (a0.action) {
             "knowledge.remember" -> (a0.args["fact"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
                 ?.let { fact -> a0.copy(args = JsonObject(a0.args + ("fact" to kotlinx.serialization.json.JsonPrimitive(absoluteDates(fact))))) } ?: a0
