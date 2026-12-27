@@ -409,6 +409,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - **Copy what was asked for** (owner: "when I ask it to read something specific, like a 2FA code, a copy pill should appear"):
   `specificValue` → a "Copy" pill: a result's one-time `code` the answer says, else, when the owner asked for a code / PIN /
   tracking or order number, link, email address or phone number, the one value of that kind in the answer (none if several).
+  Also without code words in the request: after a mail / chat / SMS read, an answer that names a code (SAY_CODE) gets the pill
+  (owner: "check the first few, read as they are" read out a 2FA code with no Copy button).
 - **Voice notes by words** (owner: "it starts the record then immediately stops it"; "on my phone" got "Recording started" after
   an SMS read): `voiceAsked` on every step: voice.stop only on stop words (REC_STOP), voice.discard only on discard words;
   "start recording / record a voice note" (REC_START) = voice.record on the device named (phone / computer) or the one talked on,

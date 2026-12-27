@@ -3051,7 +3051,11 @@ class Supervisor(
         }
         val digits = say.replace(Regex("(?<=\\d)[ -](?=\\d)"), "")
         outcomes.filter { it.ok }.flatMap { codes(it.data) }.distinct().firstOrNull { it in digits }?.let { return it }
-        val kind = SPECIFIC_ASK.find(heard)?.value?.lowercase() ?: return null
+        // A code read out of a message the owner asked to read (owner: "check the first few, read as they are" → a 2FA code, no
+        // Copy pill): the answer naming a code after a mail / chat / SMS read counts as asking for it.
+        val readMessage = outcomes.any { it.ok && it.action in setOf("email.read", "message.readchat", "android-message.list", "email.viewemails", "message.viewchats") }
+        val kind = SPECIFIC_ASK.find(heard)?.value?.lowercase()
+            ?: (if (readMessage && SAY_CODE.containsMatchIn(say)) "code" else null) ?: return null
         val isCode = !Regex("link|url|mail|phone").containsMatchIn(kind) && (kind != "number")
         val pattern = when {
             kind.contains("link") || kind.contains("url") -> Regex("""https?://[^\s)\]]+""")
@@ -3063,6 +3067,7 @@ class Supervisor(
         val found = pattern.findAll(src).map { it.value.trimEnd('.', ',', '!', '?') }.distinct().toList()
         return found.singleOrNull()
     }
+    private val SAY_CODE = Regex("""\b(2fa|otp|pin|passcode|(verification|login|log-in|sign[ -]?in|access|security|confirmation|auth\w*|one[ -]time|acces) code|code)\b""", RegexOption.IGNORE_CASE)
     private val SPECIFIC_ASK = Regex("""\b(2fa|otp|(verification|login|sign[ -]?in|security|confirmation|auth\w*|one[ -]time|tracking|order|booking|reference|promo|discount|coupon) (code|number)|code|pin|link|url|e-?mail address|phone number|number)\b""", RegexOption.IGNORE_CASE)
 
     /** Runs an "action" suggestion pill (open a found file on its device). */
