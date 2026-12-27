@@ -96,6 +96,8 @@ class Supervisor(
     val localKnowledge: WritableKnowledge? get() = knowledge as? WritableKnowledge
     /** This Jav as a device (its own actions: math.calc, weather.get, time.wait…), for the app's workflow editor. */
     fun selfDevice(): DeviceInfo = self
+    /** This Jav's uuid on the proxy (null without a link): workflows list it to run on it. */
+    fun ownUuid(): String? = selfUuid()
     private val webOn get() = config.searchEngine != "off"
     private val web = WebSearch { config }
     private val online = Online({ config }, clock)
