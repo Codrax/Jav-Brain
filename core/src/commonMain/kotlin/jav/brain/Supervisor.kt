@@ -461,6 +461,36 @@ class Supervisor(
     private val saidRecently = ArrayDeque<Pair<Long, String>>()
 
     /** Most of [text]'s words are in what Jav said in the last 45 s: its own voice heard through the speaker. */
+    /** Words that partly repeat what Jav said in the last 45 s (owner: "even on laptop it can hear itself when talking … if the
+     *  voice message does not really make sense to the context and it repeats words from itself, don't process it").
+     *  [drop]: little else was heard (at most one word of 3+ letters Jav didn't say): its own voice, ignored. Otherwise
+     *  [run] (the repeated words) goes to the model, which answers addressed: false unless it's clearly the owner. */
+    internal class PartEcho(val drop: Boolean, val run: String)
+    internal fun partEcho(text: String): PartEcho? {
+        val split = Regex("[^\\p{L}\\p{N}]+")
+        val heard = text.lowercase().split(split).filter { it.isNotEmpty() }
+        if (heard.size < 3) return null
+        val now = clock()
+        val said = synchronized(saidRecently) { saidRecently.filter { now - it.first < 45_000 }.map { it.second.lowercase().split(split).filter { w -> w.isNotEmpty() } } }
+        if (said.isEmpty()) return null
+        val saidSet = said.flatten().filter { it.length >= 3 }.toSet()
+        // The longest run of heard words that Jav said in that order.
+        var best = 0; var at = 0
+        for (sw in said) for (i in heard.indices) for (j in sw.indices) {
+            var k = 0
+            while (i + k < heard.size && j + k < sw.size && heard[i + k] == sw[j + k]) k++
+            if (k > best) { best = k; at = i }
+        }
+        val content = heard.filter { it.length >= 3 }
+        if (content.isEmpty()) return null
+        val shared = content.count { it in saidSet }
+        val share = shared.toDouble() / content.size
+        val runContent = heard.subList(at, at + best).count { it.length >= 3 }
+        if (!(best >= 4 || (best >= 3 && runContent >= 2) || share >= 0.35)) return null
+        val own = content.size - shared
+        return PartEcho(drop = own <= 1 && (best >= 3 || share >= 0.5), run = heard.subList(at, at + best).joinToString(" "))
+    }
+
     private fun echoText(text: String, partial: Boolean = false): Boolean {
         val words = text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
         val heard = words.filter { it.length >= 3 }
@@ -612,6 +642,9 @@ class Supervisor(
         // Jav's own words coming back through the speaker (owner: on speaker it told itself what it had read, in a loop).
         // Also for the live text used when no final transcript comes.
         if ((u.source == "live" || u.source == "transcript") && echoText(u.text)) { log(LogLevel.INFO, "ignored own voice (words): \"${u.text}\""); return }
+        // Partly Jav's own words: dropped when nothing else was said, else the model is told (unless the wake word was heard).
+        val echo = if ((u.source == "live" || u.source == "transcript") && !heardWake(u.audioStart, u.audioEnd)) partEcho(u.text) else null
+        if (echo?.drop == true) { log(LogLevel.INFO, "ignored own voice (repeats \"${echo.run}\"): \"${u.text}\""); return }
         // No model chosen (owner): one short reply per conversation, nothing else.
         if (config.model.kind == "none") {
             val id = nextTurnId++; u.turnId = id
@@ -648,7 +681,7 @@ class Supervisor(
         }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
         val forAddressed = u.source == "peer" || u.source == "manual" || u.source == "schedule" || u.source == "recap"
-        var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord, u.deviceId, forAddressed)
+        var attempt = decide(text, emptyList(), early.takeIf { u.source != "live" }, wakeWord, u.deviceId, forAddressed, echoOf = echo?.run)
         if (u.source == "live") {
             update(turnId) { it.copy(status = "waiting for transcript", decision = attempt.decision, raw = attempt.raw) }
             _state.value = "waiting"
@@ -663,7 +696,7 @@ class Supervisor(
                     u.heard = final
                     update(turnId) { it.copy(input = final, source = "live → transcript") }
                     _state.value = "thinking"
-                    attempt = decide(text, emptyList(), early, wakeWord, u.deviceId)
+                    attempt = decide(text, emptyList(), early, wakeWord, u.deviceId, echoOf = partEcho(final)?.takeUnless { wakeWord }?.run)
                 }
             }
         }
@@ -826,13 +859,13 @@ class Supervisor(
 
     /** One model call. [text] = new transcript (or null when [extra] carries action results). */
     private suspend fun decide(text: String?, extra: List<Msg>, earlySay: ((String, String) -> Unit)? = null, wakeWord: Boolean = false,
-                               heardOn: String = "", forAddressed: Boolean = false): Attempt {
+                               heardOn: String = "", forAddressed: Boolean = false, echoOf: String? = null): Attempt {
         refreshDevices(force = false)
         val k = knowledge.current()
         knowledgeInfo = knowledge.description
         val devices = allDevices()
         val sent = text?.let {
-            val ctx = PromptBuilder.context(nowText(), lastSpokeAt.takeIf { t -> t > 0 }?.let { t -> clock() - t }, deviceContext(maxAgeMs = 5_000), wakeWord, talkingOn(heardOn))
+            val ctx = PromptBuilder.context(nowText(), lastSpokeAt.takeIf { t -> t > 0 }?.let { t -> clock() - t }, deviceContext(maxAgeMs = 5_000), wakeWord, talkingOn(heardOn), echoOf)
             // Nothing before this: say so, or a small model "remembers" its examples ("You asked me to open YouTube").
             val said = memory.ownerSaid()
             val fresh = if (said.isEmpty()) " This conversation just started: nothing was said before this."

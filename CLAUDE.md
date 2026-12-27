@@ -438,3 +438,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   view / watch / listen to + note / audio / video / picture …; launch.app, media.key (only for an audio / video / picture file) and
   input.* become launch.open on the file just named, input.* is dropped. PLAY_NOTE with no recording this run asks voice.status on
   the device talked on first (`lastVoiceNote`, the newest note in its folder) and opens that. PreferHereTest.playingANoteOpensIt.
+- **Partly its own words** (owner: "even on laptop it can hear itself when talking … if the voice message does not really make
+  sense to the context and it repeats words from itself, don't process it"): `partEcho` on transcripts and live text without a
+  wake word: a run of 4 words (or 3 with two of 3+ letters) that Jav said in the last 45 s, or ≥ 35 % of the words, flags it.
+  At most one other word → ignored; else the turn's context says "Part of this repeats what you just said aloud (…): it may be
+  your own voice … unless it clearly is the owner talking to you and fits the conversation, addressed is false". PartEchoTest.

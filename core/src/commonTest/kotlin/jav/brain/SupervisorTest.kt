@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 internal class FakeLlm(val reply: (Prompt) -> String) : Llm {
@@ -762,6 +763,36 @@ class EchoLoopTest {
         System.currentTimeMillis().let { b.onSpoke(it, it) }; delay(700)   // the voice is done, a short pause
         b.onEvent(BrainEvent("transcript", "s", text = "what about the British one, how big do they get"))
         withTimeout(5_000) { while (calls == before) delay(10) }
+    }
+}
+
+/** Partly its own words (owner: "it can hear itself when talking … if it repeats words from itself, don't process it"). */
+class PartEchoTest {
+    @Test fun partlyItsOwnWords() = runBlocking {
+        val prompts = mutableListOf<String>()
+        val llm = FakeLlm { p -> synchronized(prompts) { prompts += p.messages.last().content }
+            """{"addressed":true,"say":"The forecast for Bucharest is sunny with highs of twelve degrees and light wind.","actions":[],"then":"listen"}""" }
+        val b = Supervisor(BrainConfig(speculative = false), llm, { null }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, { System.currentTimeMillis() }, { "now" })
+        b.start()
+        b.input("what's the weather")
+        withTimeout(5_000) { while (b.turns.value.firstOrNull()?.status != "done") delay(10) }
+        // A piece of its answer with one stray word: its own voice, never reaches the model.
+        assertTrue(b.partEcho("sunny with highs of twelve okay")!!.drop)
+        val n = prompts.size
+        b.onEvent(BrainEvent("transcript", "s", text = "sunny with highs of twelve okay"))
+        delay(400)
+        assertEquals(n, prompts.size)
+        // Its words mixed with others: the model decides, told it may be its own voice.
+        val mixed = b.partEcho("will it stay sunny with highs of twelve tomorrow as well")!!
+        assertFalse(mixed.drop)
+        System.currentTimeMillis().let { b.onSpoke(it, it) }; delay(700)
+        b.onEvent(BrainEvent("transcript", "s", text = "will it stay sunny with highs of twelve tomorrow as well"))
+        withTimeout(5_000) { while (prompts.size == n) delay(10) }
+        assertTrue("repeats what you just said aloud" in prompts.last(), prompts.last())
+        // Nothing in common: no note.
+        assertEquals(null, b.partEcho("call my brother please"))
+        assertEquals(null, b.partEcho("what about Paris then"))
     }
 }
 

@@ -128,11 +128,14 @@ object PromptBuilder {
     }
 
     /** Per-turn context, kept in the conversation as sent (so it stays cached): time, when Jav last spoke, devices. */
-    fun context(now: String, lastSpokeAgoMs: Long?, devices: String?, wakeWord: Boolean = false, talkingOn: String? = null): String = buildString {
+    fun context(now: String, lastSpokeAgoMs: Long?, devices: String?, wakeWord: Boolean = false, talkingOn: String? = null,
+                echoOf: String? = null): String = buildString {
         append("Now: $now.")
         if (talkingOn != null) append(" The owner is talking to you on $talkingOn.")
         // Voice activation heard the wake word in this audio: it's meant for Jav even if the name came out garbled.
         if (wakeWord) append(" The wake word was heard in this.")
+        // Partly Jav's own words (Supervisor.partEcho): the mic may have picked up its voice from the speaker.
+        if (echoOf != null) append(" Part of this repeats what you just said aloud (\"$echoOf\"): it may be your own voice heard back from the speaker. Unless it clearly is the owner talking to you and fits the conversation, addressed is false.")
         if (lastSpokeAgoMs != null && lastSpokeAgoMs < 10 * 60_000) append(" You last spoke ${ago(lastSpokeAgoMs)} ago.")
         if (devices != null) append("\nDevices now: $devices")
     }
