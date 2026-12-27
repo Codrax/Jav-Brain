@@ -57,8 +57,11 @@ class LocalLlm private constructor(private var handle: Long, private val modelFi
     @Volatile var lastCache = ""
         private set
 
+    /** -1 with a native library built before countTokens (the PC's is built apart): then the estimate is used. */
     override suspend fun countTokens(text: String): Int =
-        lock.withLock { if (handle == 0L) -1 else withContext(Dispatchers.Default) { LlamaNative.countTokens(handle, ChatMl.system(text)) } }
+        lock.withLock { if (handle == 0L) -1 else withContext(Dispatchers.Default) {
+            try { LlamaNative.countTokens(handle, ChatMl.system(text)) } catch (_: UnsatisfiedLinkError) { -1 }
+        } }
 
     override suspend fun warm(system: String) {
         lock.withLock { withContext(Dispatchers.Default) { LlamaNative.complete(handle, ChatMl.system(system), "", "", 0, 0f) { true } } }
