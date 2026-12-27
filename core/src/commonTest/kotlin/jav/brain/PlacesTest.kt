@@ -145,6 +145,8 @@ class FastTasksTest {
 
     @kotlin.test.Test fun phrasings() = kotlinx.coroutines.runBlocking {
         val cases = mapOf(
+            "9+10/2" to "calc", "9 + 10 / 2 =" to "calc", "(2+3)*4" to "calc", "calc 2^10" to "calc", "Call Mama" to "call",
+            "give Ana a call" to "call", "call mama on my phone" to "call", "Jav, call Mama please" to "call",
             "Jav, what time is it?" to "time", "WHAT TIME IS IT, JAV???" to "time", "Hey Bob, whats   the time" to "time",
             "what time is it please, Jarvis" to "time", "next song, please!!" to "music", "can you please lock the screen?" to "lock",
             "Take a screenshot... please, Javy" to "screenshot", "what's the time, Alex?" to "time", "what's the date today" to "time", "Hey Jav, what is 15 times 23?" to "calc",
@@ -158,10 +160,16 @@ class FastTasksTest {
         val wrong = cases.filter { (t, c) -> f.category(t) != c }.map { (t, c) -> "$t → ${f.category(t)} (want $c)" }
         kotlin.test.assertEquals(emptyList(), wrong)
         for (t in listOf("what is the capital of France", "open the settings", "tell me a joke", "what time does the shop open tomorrow", "call it a day",
-                "how do I open a file", "play some jazz on spotify", "I think the time is right"))
+                "how do I open a file", "play some jazz on spotify", "I think the time is right", "0722-123-456", "27/12/2026",
+                "call it a day", "call me later", "what do you call a baby goat"))
             kotlin.test.assertEquals(null, f.category(t), t)
         val a = f.answer("what is 15 times 23", { true })!!
         kotlin.test.assertTrue("345" in a.say, a.say)
+        val b = f.answer("9+10/2", { true })!!
+        kotlin.test.assertTrue("14" in b.say, b.say)
+        kotlin.test.assertEquals("Mama", FastTasks.callTarget("Hey Jav, call Mama please"))
+        kotlin.test.assertEquals("Ana", FastTasks.callTarget("give Ana a call"))
+        kotlin.test.assertEquals(null, FastTasks.callTarget("call it a day"))
         val m = f.answer("check my email", { true })!!
         println(m.say); m.steps.forEach { println(it.label) }
         kotlin.test.assertTrue(m.say.contains("2"), m.say)

@@ -77,7 +77,19 @@ class FastTasks internal constructor(private val host: Host) {
               Answer("time", pick("Today is $d.", "It's $d.", "$d."), emptyList()) } },
 
         // Calculations: only when the calculator reads it ("what is the capital of France" isn't one).
-        rule("calc", """(?:what(?:'s| is)|calculate|compute|how much is|solve|work out)\s+(.+)""") { m, _, _ ->
+        // Just the expression (owner: "it should process stuff like 9+10/2"): digits, operators and math words only.
+        rule("calc", """([-+(.\d][\d\s.,+\-*/x×÷^%()=]*[\d)%])\s*=?""") { m, _, _ ->
+            val expr = m.groupValues[1].trim()
+            // Not a phone number (0722-123-456) or a date (27/12/2026).
+            val ok = expr.any { c -> c in "+-*/x×÷^%" } && !Regex("""\+?\d[\d\s-]{7,}""").matches(expr) &&
+                !Regex("""\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}""").matches(expr) && runCatching { MathEval.calc(expr) }.isSuccess
+            if (!ok) null else ({
+                val (o, s) = one("calc", PlannedAction(host.selfName, "math.calc", obj("expression" to expr)))
+                val r = o.str("result")
+                if (!o.ok || r == null) failed("calc", o, s) else Answer("calc", pick("That's $r.", "It's $r.", "$expr = $r.", "$r."), s)
+            })
+        },
+        rule("calc", """(?:what(?:'s| is)|calculate|compute|how much is|solve|work out|calc)\s+(.+)""") { m, _, _ ->
             val expr = m.groupValues[1].trim().trimEnd('?', '=')
             val ok = runCatching { MathEval.calc(expr) }.isSuccess && expr.any { it.isDigit() }
             if (!ok) null else ({
@@ -194,9 +206,9 @@ class FastTasks internal constructor(private val host: Host) {
         },
 
         // Calls.
-        rule("call", """(?:call|phone|dial|ring)\s+(?!it\b|that\b|me\b|this\b|the (?:police|ambulance|function)\b)(.+?)(?:\s+(?:on|from) (?:my |the )?phone)?""") { m, _, kind ->
+        rule("call", CALL.pattern) { m, _, kind ->
             val dev = host.deviceFor("android-call.dial", kind ?: "phone") ?: return@rule null
-            val to = m.groupValues[1].trim()
+            val to = (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
             ({
                 val (o, s) = one("call", PlannedAction(dev, "android-call.dial", obj("to" to to)))
                 if (!o.ok) failed("call", o, s) else Answer("call", pick("Calling $to.", "Calling $to now.", "Dialing $to."), s)
@@ -448,6 +460,18 @@ class FastTasks internal constructor(private val host: Host) {
         )
         private val DAYS = listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
         private val MONTHS = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+
+        /** "call Mama", "phone Alex on my phone", "give Ana a call", "dial 0722…" (not "call it a day", "call me X"). */
+        internal val CALL = Regex("""(?:(?:make a )?(?:call|phone|dial|ring|calling)\s+(?:to\s+)?(?!it\b|that\b|me\b|this\b|him\b|her\b|them\b|us\b|back\b|you\b|the (?:police|ambulance|function|method|api)\b)(.{1,40}?)|give\s+(.{1,40}?)\s+a (?:call|ring))(?:\s+(?:on|from|using) (?:my |the )?phone)?(?:\s+(?:now|right now))?""", RegexOption.IGNORE_CASE)
+
+        /** Who "call X" asks to call (the whole request, after the name and please), or null. */
+        fun callTarget(text: String): String? {
+            for (t in clean(text).first.let { listOf(it, plain(it)) }) {
+                val m = CALL.matchEntire(t) ?: continue
+                return m.groupValues[1].ifEmpty { m.groupValues[2] }.trim().takeIf { it.isNotEmpty() }
+            }
+            return null
+        }
 
         private const val NAMES = """jav jav|jav|javy|jarvis|java|jeff|jay|you device"""
         private val LEAD = Regex("""^(?:(?:hey|hi|hello|ok|okay|yo)\s+)?(?:$NAMES)\b[\s,.!:]*""", RegexOption.IGNORE_CASE)

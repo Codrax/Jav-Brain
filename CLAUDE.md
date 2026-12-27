@@ -481,3 +481,7 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - Fast tasks match loosely (owner: "remove symbols, please, spaces, capitalization, 'Hey X', ', X' or any name calls"): `clean`
   drops Jav's names (and the owner's own name for it), "hey / ok + any name," at the start, ", Name" at the end (not in a message
   being sent), please / pls anywhere; a second try (`plain`) is lowercase with no symbols ("whats" = "what's").
+- **"Call X" guard** (owner: "it sometimes fails when I say call, but dial works": the PC's 4B answered "I can't make calls" with the
+  phone online): `FastTasks.callTarget` (call / phone / ring / dial X, give X a call; not "call it a day", "call me…") + no call or
+  contact action planned → android-call.dial {to} on the phone, once per request. Fast calc takes a bare expression ("9+10/2",
+  "(2+3)*4 ="), not phone numbers or dates.

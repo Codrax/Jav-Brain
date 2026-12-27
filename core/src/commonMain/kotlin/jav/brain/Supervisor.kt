@@ -108,7 +108,8 @@ class Supervisor(
     /** Fast simple tasks on by default (owner: phones and low-end devices; the host sets it). */
     @Volatile var fastDefault = false
     fun fastOn(category: String) = config.fastTasks[category] ?: fastDefault
-    internal val fast = FastTasks(object : FastTasks.Host {
+    internal val fast = FastTasks(fastHost)
+    private val fastHost get() = object : FastTasks.Host {
         override val selfName get() = self.name
         override fun clock() = this@Supervisor.clock()
         override fun deviceFor(action: String, kind: String?): String? {
@@ -121,7 +122,7 @@ class Supervisor(
         override suspend fun run(a: PlannedAction) = act(a)
         override fun placesAsked(text: String) = if (webOn) this@Supervisor.placesAsked(text) else null
         override suspend fun tellAsked(text: String) = this@Supervisor.tellAsked(text)
-    })
+    }
     /**
      * The edit popup before anything goes to OpenStreetMap (owner: "a popup with all the typed data so I can edit it one
      * more time before pressing send"): the owner's version, or null = not sent. No screen = never sent.
@@ -773,7 +774,7 @@ class Supervisor(
         }
         heardOnNow = u.deviceId
         heardTextNow = text
-        placesGuarded = null
+        placesGuarded = null; callGuarded = null
         var d: Decision = guard(first, heard = text, heardOn = u.deviceId)
         lastActivity = clock()
         // "What should I tell it?" was asked: these words are the message (they need no name).
@@ -2836,6 +2837,19 @@ class Supervisor(
             log(LogLevel.WARN, "weather by web search → weather.get \"$place\"")
             d = d.copy(actions = d.actions.map { if (it.action == "web.search") PlannedAction(self.name, "weather.get", buildJsonObject { put("place", kotlinx.serialization.json.JsonPrimitive(place)) }) else it })
         }
+        // "Call X" (owner: "it sometimes fails when I say call, but dial works": the PC's 4B said "I can't make calls" with the
+        // phone online): a call to whoever was named on a device that can, whatever was planned. Once per request.
+        // The model already on it (a contact lookup, the call itself): not again on its later steps either.
+        if (heard != null && d.actions.any { "call" in it.action || "contact" in it.action }) callGuarded = heard
+        if (heard != null && d.addressed && heard != callGuarded &&
+            d.actions.none { "call" in it.action || "contact" in it.action })   // a contact lookup first is fine
+            FastTasks.callTarget(heard)?.let { to ->
+                val dev = fastHost.deviceFor("android-call.dial", "phone") ?: return@let
+                callGuarded = heard
+                log(LogLevel.WARN, "call asked (planned: ${d.actions.joinToString { it.action }.ifEmpty { "nothing" }}) → $dev android-call.dial $to")
+                d = d.copy(possible = true, then = "continue", say = "",
+                    actions = listOf(PlannedAction(dev, "android-call.dial", buildJsonObject { put("to", JsonPrimitive(to)) })))
+            }
         // Places (owner): "pizza places nearby" searched the web; a tapped place pill ("Tell me more about X") is that place.
         if (heard != null && webOn && d.addressed && d.actions.none { it.action.startsWith("places.") }) {
             val more = MORE_ABOUT.find(heard)?.groupValues?.get(1)?.trim()?.trimEnd('.', '?', '!')
@@ -3294,6 +3308,7 @@ class Supervisor(
      * "restaurants near this location", "find me the address of the Polytechnic University", "is La Pronto open?".
      */
     @Volatile private var placesGuarded: String? = null
+    @Volatile private var callGuarded: String? = null
     /** How far a search may go (Places.search within): what the model or the guard set, else the owner's words. */
     private fun placeScope(given: String): String = given.lowercase().takeIf { it in setOf("nearby", "nearest", "any") }?.let { if (it == "any") "" else it }
         ?: given.toIntOrNull()?.toString() ?: Places.rangeOf(given)?.toString()   // "100 km" from the model
