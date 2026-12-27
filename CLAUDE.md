@@ -388,3 +388,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
 - **Forgiving names** (owner: "and and & are the same thing, spaces don't matter …"): `searchKey` / `searchWords` (SearchKey.kt,
   the same rule as jav.dcm.SearchText in the modules) for workflow names (`closestName`) and the contact lookup behind
   "email Ana" (`contactEmails`).
+- **Silencing the other Javs** (owner, 2026-12-27: "silence the other Javs for a certain time … only if the current state was not
+  listening"; "you should be able to unmute"): `ai.quiet {minutes, from}` / `ai.unquiet {from}` on every Jav (BrainLink, hidden
+  from the model). "Silence / quiet / mute the other Javs for N minutes" (QUIET_OTHERS; "the phone" etc. picks some) calls it on
+  each other online Jav directly, no model; one that is listening (a session open), thinking or speaking refuses
+  (`quietFromPeer`), and Jav says which went quiet and which were left on. No time → "For how long?" (the next words in 60 s).
+  "Unmute / unsilence the other Javs" (UNQUIET_OTHERS) ends their timers (`unquietFromPeer` → the host's `app.unquiet`; Javy:
+  endQuiet). QuietOthersTest.

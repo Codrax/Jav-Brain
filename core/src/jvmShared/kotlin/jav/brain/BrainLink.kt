@@ -55,6 +55,9 @@ class BrainLink(
  *                          tells the owner or acts on it
  *   ai.ask {text}          a question: this Jav thinks it through and answers ({answer})
  *   ai.info                name, model, processor, state
+ *   ai.quiet {minutes, from?}  another Jav silences this one for a while ("silence the other Javs"), only when it's idle:
+ *                          {quiet: true} or {quiet: false, reason: listening | busy with a request | speaking}
+ *   ai.unquiet {from?}     ends that early ("unmute the other Javs"): {unquiet: true} or {unquiet: false, reason}
  *   ai.complete {system, messages, grammar?, maxTokens?, temperature?}  one model call for a Jav that offloads to this one
  *                          (Proxy Offload) → {text, promptTokens, promptMs, genTokens, genMs}
  */
@@ -81,6 +84,16 @@ class AiCapability(private val brain: () -> Supervisor?) :
             val r = own.complete(Prompt(a.str("system"), msgs), a.strOrNull("grammar"), a.intOr("maxTokens", 400), temp)
             r.error?.let { throw ActionException(it) }
             result("text" to r.text, "promptTokens" to r.promptTokens, "promptMs" to r.promptMs, "genTokens" to r.genTokens, "genMs" to r.genMs)
+        },
+        "quiet" to act { a ->
+            val min = (a["minutes"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it > 0 }
+                ?: throw ActionException("minutes: how long to be quiet")
+            val why = b().quietFromPeer(min.coerceIn(0.25, 1440.0), a.strOrNull("from") ?: "another Jav")
+            if (why == null) result("quiet" to true, "minutes" to min) else result("quiet" to false, "reason" to why)
+        },
+        "unquiet" to act { a ->
+            val why = b().unquietFromPeer(a.strOrNull("from") ?: "another Jav")
+            if (why == null) result("unquiet" to true) else result("unquiet" to false, "reason" to why)
         },
         "info" to act { _ ->
             val s = b()

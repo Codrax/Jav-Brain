@@ -687,6 +687,7 @@ class Supervisor(
         // the closest workflow name runs directly, whatever the model planned.
         workflowAsked(text, exact = u.from.takeIf { u.source == "schedule" })?.let { d = it }
         tellAsked(text)?.let { d = it }
+        quietOthersAsked(text)?.let { d = it }
 
         // Addressed: work in steps. Each step: say (a progress update, or the answer on the last step), run its
         // actions, and if it said "continue", read the results and think again; up to maxSteps.
@@ -2505,6 +2506,114 @@ class Supervisor(
         return Decision(addressed = true, reasoning = "message ${peer.name}", intent = "message ${peer.name}",
             say = if (action == "ai.ask") "" else "Sent to ${peer.name}.", then = if (action == "ai.ask") "continue" else "listen",
             actions = listOf(PlannedAction(peer.name, action, buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive(msg)) })))
+    }
+
+    // ---- "Silence the other Javs for 15 minutes" (owner: "they silence for that time only if the current state was not
+    // listening") ----
+
+    /**
+     * ai.quiet from another Jav: this Jav's quiet timer for [minutes], only when nothing is going on here. Null = done;
+     * else why not ("listening", "busy with a request", "speaking").
+     */
+    suspend fun quietFromPeer(minutes: Double, from: String): String? {
+        val busy = when {
+            sessionId != null -> "listening"
+            current?.isActive == true || _state.value != "idle" -> "busy with a request"
+            talkingNow() -> "speaking"
+            else -> null
+        }
+        if (busy != null) { log(LogLevel.INFO, "quiet for $minutes min from $from: not done, $busy"); return busy }
+        val run = appActions["app.quiet"] ?: return "it has no quiet timer"
+        run(buildJsonObject { put("minutes", kotlinx.serialization.json.JsonPrimitive(minutes)) })
+        log(LogLevel.INFO, "quiet for $minutes min (asked by $from)")
+        return null
+    }
+
+    /** ai.unquiet from another Jav: the quiet timer ends early. Null = done; else why not ("it wasn't silenced"). */
+    suspend fun unquietFromPeer(from: String): String? {
+        val run = appActions["app.unquiet"] ?: return "it has no quiet timer"
+        return try { run(JsonObject(emptyMap())); log(LogLevel.INFO, "quiet ended (asked by $from)"); null }
+        catch (e: Exception) { e.message ?: "it wasn't silenced" }
+    }
+
+    private val UNQUIET_OTHERS = Regex("""\b(un-?mute|un-?silence|un-?quiet|wake\s+up|turn\s+(back\s+)?on|bring\s+back|stop\s+silencing)\b.{0,40}?\b(the\s+)?(other|all(\s+the)?(\s+other)?|every|rest\s+of\s+the)\s+(javs?|javies?|jays?|jamies?|assistants?)\b|\b(let|tell)\s+(the\s+)?(other|all(\s+the)?(\s+other)?)\s+(javs?|javies?|jays?|assistants?)\s+(listen|talk|speak|hear)""", RegexOption.IGNORE_CASE)
+    private val QUIET_OTHERS = Regex("""\b(silence|quiet|mute|shush|hush|shut\s+up|turn\s+off|make\s+quiet)\b.{0,40}?\b(the\s+)?(other|all(\s+the)?(\s+other)?|every|rest\s+of\s+the)\s+(javs?|javies?|jays?|jamies?|assistants?)\b|\b(tell|ask|make)\s+(the\s+)?(other|all(\s+the)?(\s+other)?)\s+(javs?|javies?|jays?|assistants?)\s+to\s+(be\s+quiet|be\s+silent|shut\s+up|stop\s+listening|hush|go\s+quiet)""", RegexOption.IGNORE_CASE)
+    private val DEVICE_WORD = Regex("""\b(phone|mobile|tablet|computer|pc|desktop|laptop)\b""", RegexOption.IGNORE_CASE)
+    /** Asked to silence the others without a time: "For how long?" and the next words within 60 s give it. */
+    @Volatile private var pendingQuiet: Long = 0
+
+    /** "Silence / quiet / mute the other Javs for N minutes": ai.quiet on each other online Jav (or the ones named), reported. */
+    private suspend fun quietOthersAsked(text: String): Decision? {
+        if (UNQUIET_OTHERS.containsMatchIn(text)) return unquietOthers(text)
+        val asked = QUIET_OTHERS.containsMatchIn(text)
+        val minutes = quietMinutes(text)
+        if (!asked && !(clock() - pendingQuiet < 60_000 && minutes != null)) return null
+        pendingQuiet = 0
+        refreshDevices(force = false)
+        val others = _devices.value.filter { it.kind == "Jav" && it.connected && it.uuid != config.deviceId && "ai.quiet" in it.actions }
+        val named = DEVICE_WORD.findAll(text).mapNotNull { peerOn(it.value) }.distinctBy { it.uuid }.toList()
+        val targets = named.ifEmpty { others }.filter { t -> others.any { it.uuid == t.uuid } }
+        fun done(say: String) = Decision(addressed = true, reasoning = "silence the other Javs", intent = "silence other Javs", say = say, then = "listen")
+        if (targets.isEmpty()) return done(if (_devices.value.none { it.kind == "Jav" && it.connected && it.uuid != config.deviceId }) "There are no other Javs online right now."
+            else "The other Javs can't be silenced from here yet: they need the new version.")
+        if (minutes == null) { pendingQuiet = clock(); return done("For how long?") }
+        val min = minutes.coerceIn(0.25, 1440.0)
+        val g = gateway() ?: return done("I can't reach the other Javs right now.")
+        val (quiet, not) = targets.map { t ->
+            val r = runCatching { g.control(t.uuid, "ai.quiet", buildJsonObject {
+                put("minutes", kotlinx.serialization.json.JsonPrimitive(min)); put("from", kotlinx.serialization.json.JsonPrimitive(self.name)) }) }.getOrNull()
+            val why = when {
+                r == null || !r.ok -> r?.error ?: "unreachable"
+                (r.data?.get("quiet") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull == "true" -> null
+                else -> jstr(r.data?.get("reason")) ?: "busy"
+            }
+            log(LogLevel.INFO, "ai.quiet → ${t.name}: " + (why ?: "quiet for $min min"))
+            t to why
+        }.partition { it.second == null }
+        val time = when { min < 1 -> "${(min * 60).toInt()} seconds"; min == 1.0 -> "a minute"; min < 60 || min % 60 != 0.0 -> "${min.let { if (it % 1 == 0.0) it.toInt().toString() else it.toString() }} minutes"
+            min == 60.0 -> "an hour"; else -> "${(min / 60).toInt()} hours" }
+        val parts = mutableListOf<String>()
+        if (quiet.isNotEmpty()) parts += "Silenced ${quiet.joinToString(" and ") { who(it.first) }} for $time."
+        not.forEach { (d, why) -> parts += when (why) {
+            "listening" -> "${who(d)} was listening, so I left it on."
+            "busy with a request", "speaking" -> "${who(d)} was ${if (why == "speaking") "speaking" else "busy with a request"}, so I left it on."
+            else -> "I couldn't reach ${who(d)}."
+        } }
+        return done(parts.joinToString(" "))
+    }
+
+    /** "Jav on the phone" → "the phone"-ish: the name without the leading Jav's name, for what's said. */
+    private fun who(d: DeviceInfo) = d.name.replace(Regex("""^(Jav|Javy|${Regex.escape(config.name.ifBlank { "Jav" })})\s+on\s+""", RegexOption.IGNORE_CASE), "")
+
+    /** "Unmute / unsilence the other Javs": ai.unquiet on each (or the ones named), reported. */
+    private suspend fun unquietOthers(text: String): Decision {
+        pendingQuiet = 0
+        refreshDevices(force = false)
+        fun done(say: String) = Decision(addressed = true, reasoning = "unmute the other Javs", intent = "unmute other Javs", say = say, then = "listen")
+        val others = _devices.value.filter { it.kind == "Jav" && it.connected && it.uuid != config.deviceId && "ai.unquiet" in it.actions }
+        val named = DEVICE_WORD.findAll(text).mapNotNull { peerOn(it.value) }.distinctBy { it.uuid }.toList()
+        val targets = named.ifEmpty { others }.filter { t -> others.any { it.uuid == t.uuid } }
+        if (targets.isEmpty()) return done(if (_devices.value.none { it.kind == "Jav" && it.connected && it.uuid != config.deviceId }) "There are no other Javs online right now."
+            else "The other Javs can't be unmuted from here yet: they need the new version.")
+        val g = gateway() ?: return done("I can't reach the other Javs right now.")
+        val res = targets.map { t ->
+            val r = runCatching { g.control(t.uuid, "ai.unquiet", buildJsonObject { put("from", kotlinx.serialization.json.JsonPrimitive(self.name)) }) }.getOrNull()
+            val why = when {
+                r == null || !r.ok -> "unreachable"
+                (r.data?.get("unquiet") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull == "true" -> null
+                else -> jstr(r.data?.get("reason")) ?: "it wasn't silenced"
+            }
+            log(LogLevel.INFO, "ai.unquiet → ${t.name}: " + (why ?: "listening again"))
+            t to why
+        }
+        val back = res.filter { it.second == null }.map { who(it.first) }
+        val wasnt = res.filter { it.second != null && it.second != "unreachable" }.map { who(it.first) }
+        val lost = res.filter { it.second == "unreachable" }.map { who(it.first) }
+        val parts = mutableListOf<String>()
+        if (back.isNotEmpty()) parts += "${back.joinToString(" and ")} ${if (back.size == 1) "is" else "are"} listening again."
+        if (wasnt.isNotEmpty()) parts += "${wasnt.joinToString(" and ")} ${if (wasnt.size == 1) "wasn't" else "weren't"} silenced."
+        if (lost.isNotEmpty()) parts += "I couldn't reach ${lost.joinToString(" and ")}."
+        return done(parts.joinToString(" "))
     }
 
     /** "Tell / ask / send a message to Jav on the computer (to) …": straight to that Jav; no words yet → ask for them. */
