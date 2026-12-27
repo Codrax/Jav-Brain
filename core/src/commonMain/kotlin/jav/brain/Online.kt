@@ -82,7 +82,13 @@ class Online(private val config: () -> BrainConfig, private val clock: () -> Lon
     // ------------------------------------------------------------------ weather
 
     /** Current weather and the week ahead at [place] (default: the home location in the settings), as words. */
-    suspend fun weather(place: String?): String {
+    /** What the apps draw next to a weather answer (owner: "an icon representing the current weather"): hidden from the model. */
+    @kotlinx.serialization.Serializable
+    data class WeatherNow(val code: Int, val day: Boolean, val temp: Int?, val place: String, val sky: String)
+
+    suspend fun weather(place: String?): String = weatherWithIcon(place).first
+
+    suspend fun weatherWithIcon(place: String?): Pair<String, WeatherNow?> {
         val where = place?.trim()?.takeIf { it.isNotEmpty() && it.lowercase() !in setOf("here", "home", "my location", "outside") }
             ?: config().location.trim().ifEmpty { throw IllegalStateException("no place given and no home location set: ask the owner which city (or they set it in Settings → Location)") }
         val g = ((json("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" +
@@ -92,13 +98,15 @@ class Online(private val config: () -> BrainConfig, private val clock: () -> Lon
         fun d(o: JsonObject, k: String) = o[k]?.jsonPrimitive?.doubleOrNull
         val name = listOfNotNull(s(g, "name"), s(g, "country")).joinToString(", ")
         val w = json("https://api.open-meteo.com/v1/forecast?latitude=${d(g, "latitude")}&longitude=${d(g, "longitude")}" +
-            "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation" +
+            "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation,is_day" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset" +
             "&timezone=auto&forecast_days=7")
         val c = w["current"] as JsonObject
         val daily = w["daily"] as JsonObject
         fun col(k: String) = (daily[k] as? JsonArray).orEmpty()
         val days = col("time").map { it.jsonPrimitive.content }
+        val nowCode = d(c, "weather_code")?.toInt()
+        val icon = nowCode?.let { WeatherNow(it, d(c, "is_day")?.toInt() != 0, d(c, "temperature_2m")?.roundToInt(), name, sky(it)) }
         return buildString {
             append("$name now (${s(c, "time")?.substringAfter('T')}): ${d(c, "temperature_2m")?.roundToInt()} °C, feels like ${d(c, "apparent_temperature")?.roundToInt()} °C, ")
             append("${sky(d(c, "weather_code")?.toInt())}, wind ${d(c, "wind_speed_10m")?.roundToInt()} km/h, humidity ${d(c, "relative_humidity_2m")?.roundToInt()} %.")
@@ -114,7 +122,7 @@ class Online(private val config: () -> BrainConfig, private val clock: () -> Lon
                     col("sunset").getOrNull(0)?.jsonPrimitive?.contentOrNull?.substringAfter('T')?.let { append(", sunset $it") }
                 }
             }
-        }
+        } to icon
     }
 
     private fun weekday(isoDate: String): String = runCatching {

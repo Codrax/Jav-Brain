@@ -90,8 +90,8 @@ class Supervisor(
     private val memory = ConversationMemory { config.historyTurns }
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
-        listOf("conversation", "math", "units", "random", "time") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange") else emptyList()),
-        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until", "jobs.list") + (if (network() != null) listOf("notifications.check") else emptyList()) + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert") else emptyList()) +
+        listOf("conversation", "math", "units", "random", "time") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange", "places") else emptyList()),
+        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until", "jobs.list") + (if (network() != null) listOf("notifications.check") else emptyList()) + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert", "places.search", "places.info", "osm.add") else emptyList()) +
             (if (llm.canSee) listOf("screen.look", "picture.look") else emptyList()) + (if (localKnowledge != null) listOf("knowledge.remember", "knowledge.forget") else emptyList()) + appActions.keys)
     /** Memory and personality on this device (owner: no proxy set → still remember, locally). Javy's Customize edits it. */
     val localKnowledge: WritableKnowledge? get() = knowledge as? WritableKnowledge
@@ -102,6 +102,21 @@ class Supervisor(
     private val webOn get() = config.searchEngine != "off"
     private val web = WebSearch { config }
     private val online = Online({ config }, clock)
+    private val places = Places(clock)
+    val osm = OsmEdit({ config })
+    /**
+     * The edit popup before anything goes to OpenStreetMap (owner: "a popup with all the typed data so I can edit it one
+     * more time before pressing send"): the owner's version, or null = not sent. No screen = never sent.
+     */
+    @Volatile var confirmOsm: (suspend (OsmEdit.Draft) -> OsmEdit.Draft?)? = null
+    /** The last places found (owner: tap a pill → "Tell me more about …"; "is it open?"). */
+    @Volatile private var lastPlaces: List<Places.Place> = emptyList()
+    /**
+     * Files the owner attached with the + button (owner: files, photos, a screenshot, audio, the location), by path. On the
+     * phone they sit in Javy's own folder, which device control can't read: [readLocal] (the host's) reads them instead.
+     */
+    private val attached = java.util.concurrent.ConcurrentHashMap<String, Attachment>()
+    @Volatile var readLocal: (String) -> ByteArray? = { null }
     /** Actions the app hosting this brain adds to "this Jav" (the Javy app: app.settings opens its settings); they get the action's args. */
     @Volatile var appActions: Map<String, suspend (JsonObject) -> Unit> = emptyMap()
     /**
@@ -152,7 +167,9 @@ class Supervisor(
 
     private class Utterance(val sessionId: String?, val text: String, val source: String, val audioStart: Long?, val audioEnd: Long?,
                             /** The device it was said on (VA's deviceId), or "" for this brain's own device. */
-                            val deviceId: String = "", val from: String = "") {
+                            val deviceId: String = "", val from: String = "",
+                            /** What the owner attached with the + button. */
+                            val attachments: List<Attachment> = emptyList()) {
         /** Final text from the transcript (speculative utterances only). */
         val final = CompletableDeferred<String?>()
         /** ai.ask: what this Jav ended up saying. */
@@ -314,8 +331,35 @@ class Supervisor(
     }
 
     /** Text typed in the debug UI / POST /brain/input: treated like a final transcript, always addressed to Jav. */
-    fun input(text: String) {
-        inbox.trySend(Utterance(sessionId, text.trim(), "manual", null, null, config.deviceId).also { it.final.complete(null) })
+    fun input(text: String) = input(text, emptyList())
+
+    /**
+     * Typed input with files attached (owner: the + button: files, photos and videos, a camera photo, a screenshot, audio,
+     * the location). With nothing typed the attachment alone is the request ("Here's a picture": the model asks or looks).
+     */
+    fun input(text: String, attachments: List<Attachment>) {
+        for (a in attachments) if (a.path.isNotBlank()) {
+            attached[a.path] = a
+            lastPath = a.path; lastPathAt = clock()
+            if (a.device.isNotBlank()) synchronized(pathsOn) { pathsOn[a.path] = a.device }
+        }
+        val t = text.trim().ifEmpty { if (attachments.isNotEmpty()) "(sent you this)" else return }
+        inbox.trySend(Utterance(sessionId, t, "manual", null, null, config.deviceId, attachments = attachments).also { it.final.complete(null) })
+    }
+
+    /** The model's view of what was attached: kind, name, where it is (read it with picture.look / filesystem.read). */
+    internal fun attachmentNote(list: List<Attachment>): String = if (list.isEmpty()) "" else "\n" + list.joinToString("\n") { a ->
+        when (a.kind) {
+            "location" -> "[The owner's location: ${a.lat}, ${a.lon}${a.name.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}]"
+            else -> "[Attached ${a.kind.ifBlank { "file" }}: ${a.name}, path ${a.path}${a.device.takeIf { it.isNotBlank() }?.let { " on $it" } ?: ""}" +
+                (if (a.kind == "picture" || a.kind == "screenshot" || a.kind == "photo") ": picture.look reads it]" else if (a.kind == "audio") ": voice.transcribe writes its text]" else ": filesystem.read reads it]")
+        }
+    }
+
+    /** An attached file's bytes, read here (the host's [readLocal]), or null when [path] wasn't attached. */
+    private fun attachedFile(path: String): Pair<Attachment, ByteArray>? {
+        val a = attached[path.trim()] ?: return null
+        return runCatching { readLocal(a.path) }.getOrNull()?.let { a to it }
     }
 
     private fun onSession(e: BrainEvent) {
@@ -657,10 +701,10 @@ class Supervisor(
             return
         }
         val t0 = clock()
-        var text = u.text
+        var text = u.text + attachmentNote(u.attachments)
         val turnId = nextTurnId++
         u.turnId = turnId
-        record(Turn(turnId, u.sessionId, text, u.source, "thinking", startedAt = t0, from = u.from))
+        record(Turn(turnId, u.sessionId, u.text, u.source, "thinking", startedAt = t0, from = u.from, attachments = u.attachments))
         _activeTurn.value = turnId
         if (u.voice || u.source == "manual") lastRequest = text
         _state.value = "thinking"
@@ -798,7 +842,7 @@ class Supervisor(
                 "Look at the results and tell the owner in one short sentence how it went (what failed, if anything). No more actions unless a step clearly needs one.")
             else Msg("user", (if (results.isEmpty()) "No actions ran." else "Results: " + results.joinToString("; ") { r ->
                 "${r.device} ${r.action}: " + if (r.ok) ((if (r.action == "window.list") windowSummary(r.data) else null)
-                    ?: Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d - "images" - "sites" - "copy") })).take(2_500) else "FAILED: ${r.error}"
+                    ?: Readable.words(r.data?.let { d -> kotlinx.serialization.json.JsonObject(d.filterKeys { k -> k !in UI_ONLY }) })).take(2_500) else "FAILED: ${r.error}"
             }) + (if (added.isEmpty()) "" else "\n" + addedNote(added)) + when {
                 failed.isNotEmpty() -> "\nSomething failed. Try another way if there is one, else tell the owner in one short sentence what didn't work and why."
                 unanswered -> "\nYou haven't told the owner the result yet: answer now, from these results."
@@ -953,6 +997,14 @@ class Supervisor(
     private suspend fun lookAtPicture(args: JsonObject): ActionOutcome {
         fun no(e: String) = ActionOutcome(self.name, "picture.look", false, error = e)
         val raw = jstr(args["path"])?.trim()?.trim('"').orEmpty().ifEmpty { jstr(args["url"])?.trim().orEmpty() }
+        attachedFile(raw)?.let { (att, bytes) ->
+            if (bytes.size > 5 && bytes.decodeToString(0, 5) == "%PDF-")
+                return ActionOutcome(self.name, "picture.look", true, buildJsonObject { put("pdf text", JsonPrimitive(pdfText(bytes)?.take(12_000) ?: "(no text in it)")) })
+            if (!llm.canSee) return no("this Jav's model can't see pictures: install its Image model (Settings → Brain → Models)")
+            val question = jstr(args["question"])?.trim().orEmpty().ifEmpty { "Describe this picture." }
+            val seen = llm.see(bytes, "$question Answer in at most four sentences; quote short visible text exactly.")
+            return ActionOutcome(self.name, "picture.look", true, buildJsonObject { put("seen in ${att.name}", JsonPrimitive(seen)) })
+        }
         val question = jstr(args["question"])?.trim().orEmpty().ifEmpty { "Describe this picture." }
         val pic = Regex("""^pictures?(?::(\d+))?$""", RegexOption.IGNORE_CASE).find(raw)
         val bytes: ByteArray
@@ -1019,10 +1071,122 @@ class Supervisor(
             if (err != null) return no(err)
             if (files != null) args = JsonObject(args - "attach" + ("files" to files))
         }
-        // The footer names the assistant (owner: "Email sent by [assistant name], Get your own Jav Assistant from …").
-        if (a.action == "email.send" || a.action == "email.reply") args = JsonObject(args + ("assistant" to JsonPrimitive(config.name.ifBlank { "Jav" })))
+        // The footer names the assistant (owner: "Email sent by [assistant name], Get your own Jav Assistant from …"),
+        // unless the owner switched it off (Settings → Advanced → Signatures).
+        if (a.action == "email.send" || a.action == "email.reply") args = JsonObject(args + ("assistant" to JsonPrimitive(config.name.ifBlank { "Jav" })) +
+            ("footer" to JsonPrimitive(config.signEmail)))
+        if (a.action == "message.send" && config.signMessages) args = signed(args)
         val fixed = a.copy(args = args)
         return fixed to null
+    }
+
+    /**
+     * places.search {query, near?, open?} / places.info {name} (owner: OpenStreetMap; "pizza places nearby", "is La Paul
+     * open", "the address of the Polytechnic University of Timisoara"). Near the owner = the location of the device talked
+     * on (location.get), else another device that has it (the phone), else the home location in the settings.
+     */
+    private suspend fun placesAction(a: PlannedAction): ActionOutcome {
+        fun no(e: String) = ActionOutcome(self.name, a.action, false, error = e)
+        fun arg(k: String) = jstr(a.args[k])?.trim().orEmpty()
+        return try {
+            val found: Places.Found = if (a.action == "places.info") {
+                val name = arg("name").ifEmpty { arg("query") }
+                if (name.isEmpty()) return no("which place?")
+                val known = lastPlaces.firstOrNull { searchKey(it.name) == searchKey(name) }
+                    ?: lastPlaces.firstOrNull { searchKey(it.name).contains(searchKey(name)) || searchKey(name).contains(searchKey(it.name)) }
+                if (known != null) Places.Found(listOf(known), near = "")
+                else { val (lat, lon, near) = ownerPoint(""); places.search(name, lat, lon, near, false).let { f -> f.copy(places = f.places.take(1)) } }
+            } else {
+                val near = arg("near")
+                val (lat, lon, where) = if (near.lowercase() in setOf("anywhere", "everywhere", "world")) Triple(null, null, "") else ownerPoint(near)
+                places.search(arg("query"), lat, lon, where, arg("open").lowercase() in setOf("true", "yes", "1"))
+            }
+            if (found.places.isNotEmpty()) lastPlaces = found.places
+            log(LogLevel.INFO, "${a.action}: ${found.places.size} places" + (found.near.takeIf { it.isNotBlank() }?.let { " near $it" } ?: ""))
+            val detail = a.action == "places.info" || found.places.size == 1
+            val text = buildString {
+                if (found.note.isNotBlank()) appendLine(found.note)
+                if (found.near.isNotBlank()) appendLine("Near: ${found.near}")
+                found.places.forEachIndexed { i, p ->
+                    append("${i + 1}. ${p.name}")
+                    listOfNotNull(p.kind.ifBlank { null }, Places.distanceText(p.distanceM).ifBlank { null }?.let { "$it away" }, p.address.ifBlank { null },
+                        p.openText.ifBlank { null } ?: if (p.hours.isBlank()) "hours unknown" else null).joinToString(", ").let { if (it.isNotBlank()) append(" — $it") }
+                    if (detail) {
+                        if (p.hours.isNotBlank()) append("\n   hours: ${p.hours}")
+                        if (p.phone.isNotBlank()) append("\n   phone: ${p.phone}")
+                        if (p.email.isNotBlank()) append("\n   email: ${p.email}")
+                        if (p.website.isNotBlank()) append("\n   website: ${p.website}")
+                        if (p.description.isNotBlank()) append("\n   about: ${p.description}")
+                    }
+                    append('\n')
+                }
+            }.trim()
+            ActionOutcome(self.name, a.action, found.places.isNotEmpty() || found.note.isNotBlank(), buildJsonObject {
+                put("result", JsonPrimitive(text))
+                // The map and the place pills in the apps (hidden from the model).
+                put("places", BrainJson.encodeToJsonElement(Places.Found.serializer(), found))
+            }, error = if (found.places.isEmpty() && found.note.isBlank()) "nothing found" else null)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { no(e.message ?: "OpenStreetMap didn't answer") }
+    }
+
+    /**
+     * osm.add {name, kind, address, hours, phone, website, cuisine}: a draft (where: the owner's location when a device shares
+     * it, they're standing there; else the address found), the owner's edit popup, then one changeset with one node.
+     */
+    private suspend fun osmAdd(a: PlannedAction): ActionOutcome {
+        fun no(e: String) = ActionOutcome(self.name, a.action, false, error = e)
+        fun arg(k: String) = jstr(a.args[k])?.trim().orEmpty()
+        val ask = confirmOsm ?: return no("adding to OpenStreetMap needs a screen for the owner to check it: use Javy")
+        if (config.osmToken.isBlank()) return no("not signed in to OpenStreetMap: the owner signs in at Settings → Advanced → OpenStreetMap")
+        val (kindTag, cuisine) = OsmEdit.kindTag(arg("kind"))
+        val (street, number, city) = OsmEdit.address(arg("address"))
+        val here = runCatching { ownerPoint("") }.getOrNull()?.takeIf { it.third.startsWith("you") }
+        val point = here?.let { it.first to it.second } ?: arg("address").takeIf { it.isNotBlank() }?.let { ad ->
+            runCatching { places.geocode(ad) }.getOrNull()?.let { it.first to it.second } }
+        val draft = OsmEdit.Draft(arg("name"), kindTag, street, number, city, arg("hours"), arg("phone"), arg("website"),
+            arg("cuisine").ifEmpty { cuisine }, point?.first, point?.second, "Add ${arg("name")}".trim())
+        log(LogLevel.INFO, "osm.add: asking the owner (${draft.name})")
+        val final = try { ask(draft) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            ?: return no("the owner didn't send it")
+        return try {
+            val id = osm.add(final)
+            log(LogLevel.INFO, "osm.add: node $id")
+            ActionOutcome(self.name, a.action, true, buildJsonObject {
+                put("result", JsonPrimitive("Added ${final.name} to OpenStreetMap (node $id). It shows on the map after a few minutes."))
+                put("url", JsonPrimitive("https://www.openstreetmap.org/node/$id"))
+            })
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { no(e.message ?: "OpenStreetMap refused it") }
+    }
+
+    /** Where "near me" is: lat, lon and a name, or nulls with [near] geocoded when it names a place. */
+    private suspend fun ownerPoint(near: String): Triple<Double?, Double?, String> {
+        val n = near.trim()
+        if (n.isNotEmpty() && n.lowercase() !in setOf("me", "here", "my location", "nearby", "around me", "near me", "home")) {
+            val g = places.geocode(n) ?: throw IllegalStateException("couldn't find a place called \"$n\"")
+            return Triple(g.first, g.second, g.third)
+        }
+        val gw = gateway()
+        if (gw != null) {
+            refreshDevices(force = false)
+            val here = heardOnNow.ifBlank { config.deviceId }
+            val devs = _devices.value.filter { it.connected && "location.get" in it.actions }
+            val order = devs.sortedBy { if (it.name.equals(here, true) || it.model.equals(here, true) || it.uuid.equals(here, true)) 0 else 1 }
+            for (d in order) {
+                val r = runCatching { gw.control(d.uuid, "location.get", JsonObject(emptyMap())) }.getOrNull() ?: continue
+                val lat = jstr(r.data?.get("lat"))?.toDoubleOrNull(); val lon = jstr(r.data?.get("lon"))?.toDoubleOrNull()
+                if (r.ok && lat != null && lon != null) return Triple(lat, lon, "you (${d.name})")
+            }
+        }
+        val home = config.location.trim()
+        if (home.isEmpty()) throw IllegalStateException("I don't know where you are: no device shares its location and no home location is set. Ask the owner which town, or to set Settings → Location")
+        val g = places.geocode(home) ?: throw IllegalStateException("couldn't find the home location \"$home\"")
+        return Triple(g.first, g.second, g.third)
+    }
+
+    /** "\n(sent by Jav Assistant)" under the text, once. */
+    private fun signed(args: JsonObject): JsonObject {
+        val t = jstr(args["text"]) ?: return args
+        return if (t.trimEnd().endsWith(SIGNATURE.trim())) args else JsonObject(args + ("text" to JsonPrimitive(t.trimEnd() + SIGNATURE)))
     }
 
     /** What the confirm popup shows for a send the device asks about (Ask level): the whole draft, not the raw arguments. */
@@ -1185,7 +1349,8 @@ class Supervisor(
 
     private suspend fun actInner(a0: PlannedAction): ActionOutcome {
         // A send is filled in first (address, attachments), so the same draft is asked about and sent.
-        val a = if (a0.action in SEND_ACTIONS && CONFIRMED !in a0.args) prepareSend(a0).let { (fixed, refused) -> refused?.let { return it }; fixed } else a0
+        val a1 = if (a0.action in SEND_ACTIONS && CONFIRMED !in a0.args) prepareSend(a0).let { (fixed, refused) -> refused?.let { return it }; fixed } else a0
+        val a = if (a1.action == "android-message.send" && config.signSms && CONFIRMED !in a1.args) a1.copy(args = signed(a1.args)) else a1
         val out = actOnce(a)
         val what = out.error?.takeIf { !out.ok && it.startsWith("CONFIRM: ") && CONFIRMED !in a.args }?.removePrefix("CONFIRM: ") ?: return out
         val ask = confirmSend ?: return out.copy(error = "\"${a.action}\" needs the owner's OK on a screen, and this Jav has none")
@@ -1198,6 +1363,16 @@ class Supervisor(
 
     private suspend fun actOnce(a00: PlannedAction): ActionOutcome {
         currentU?.committed = true
+        if (a00.action == "filesystem.read") attachedFile(jstr(a00.args["path"]).orEmpty())?.let { (att, b) ->
+            return ActionOutcome(a00.device, a00.action, true, buildJsonObject {
+                put("name", JsonPrimitive(att.name))
+                when {
+                    b.size > 5 && b.decodeToString(0, 5) == "%PDF-" -> put("text", JsonPrimitive(pdfText(b)?.take(12_000) ?: "(a PDF with no text in it)"))
+                    b.take(4096).none { it == 0.toByte() } -> put("text", JsonPrimitive(b.decodeToString().take(12_000)))
+                    else -> put("size", JsonPrimitive(b.size))
+                }
+            })
+        }
         // Dates added up past the month's end (2026-12-33) roll over (DateFix).
         val a0 = DateFix.args(a00.args).let { if (it == a00.args) a00 else a00.copy(args = it).also { f -> log(LogLevel.INFO, "${a00.action}: dates rolled over ${f.args}") } }
         val a = when (a0.action) {
@@ -1296,6 +1471,18 @@ class Supervisor(
                 } catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
             }
             if (a.action == "screen.look") return look(a.args)
+            if (a.action == "places.search" || a.action == "places.info") return placesAction(a)
+            if (a.action == "osm.add") return osmAdd(a)
+            if (a.action == "weather.get") {
+                return try {
+                    val (text, now) = online.weatherWithIcon(jstr(a.args["place"]).orEmpty())
+                    log(LogLevel.INFO, "weather.get: ${text.lineSequence().first()}")
+                    ActionOutcome(self.name, a.action, true, buildJsonObject {
+                        put("result", JsonPrimitive(text))
+                        if (now != null) put("weather", BrainJson.encodeToJsonElement(Online.WeatherNow.serializer(), now))
+                    })
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { ActionOutcome(self.name, a.action, false, error = e.message ?: "failed") }
+            }
             if (a.action == "weather.get" || a.action == "exchange.convert") {
                 fun arg(k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
                 return try {
@@ -1752,7 +1939,7 @@ class Supervisor(
                                     heard: String, early: (String, String) -> Unit): Pair<String, Boolean> {
         val report = mutableListOf<String>()
         var failed = false
-        fun words(r: ActionOutcome) = if (r.ok) Readable.words(r.data?.let { JsonObject(it - "images" - "sites" - "copy") }).take(600) else "FAILED: ${r.error}"
+        fun words(r: ActionOutcome) = if (r.ok) Readable.words(r.data?.let { JsonObject(it.filterKeys { k -> k !in UI_ONLY }) }).take(600) else "FAILED: ${r.error}"
         for ((i, st) in wf.steps.withIndex()) {
             val label = "${i + 1}. ${st.line}"
             val t = clock()
@@ -1837,7 +2024,7 @@ class Supervisor(
         while (clock() - started < maxMin * 60_000) {
             val now = if (check.isEmpty()) { ctxAt = 0; deviceContext(0) ?: "nothing reachable" }
                 else act(PlannedAction(workflowDevice(arg("device"), check), check, JsonObject(emptyMap()))).let { r ->
-                    if (r.ok) Readable.words(r.data?.let { JsonObject(it - "images" - "sites" - "copy") }).take(1_500) else "the check failed: ${r.error}" }
+                    if (r.ok) Readable.words(r.data?.let { JsonObject(it.filterKeys { k -> k !in UI_ONLY }) }).take(1_500) else "the check failed: ${r.error}" }
             checks++
             if (conditionHolds(condition, now)) return ActionOutcome(self.name, "time.wait_until", true, buildJsonObject {
                 put("happened", kotlinx.serialization.json.JsonPrimitive(condition))
@@ -2585,6 +2772,21 @@ class Supervisor(
             log(LogLevel.WARN, "weather by web search → weather.get \"$place\"")
             d = d.copy(actions = d.actions.map { if (it.action == "web.search") PlannedAction(self.name, "weather.get", buildJsonObject { put("place", kotlinx.serialization.json.JsonPrimitive(place)) }) else it })
         }
+        // Places (owner): "pizza places nearby" searched the web; a tapped place pill ("Tell me more about X") is that place.
+        if (heard != null && webOn && d.addressed && d.actions.none { it.action.startsWith("places.") }) {
+            val more = MORE_ABOUT.find(heard)?.groupValues?.get(1)?.trim()?.trimEnd('.', '?', '!')
+            val known = more?.let { m -> lastPlaces.firstOrNull { searchKey(it.name) == searchKey(m) || searchKey(m).startsWith(searchKey(it.name)) } }
+            if (known != null) {
+                log(LogLevel.WARN, "about the place \"${known.name}\" → places.info")
+                d = d.copy(actions = listOf(PlannedAction(self.name, "places.info", buildJsonObject { put("name", JsonPrimitive(known.name)) })), then = "continue", possible = true)
+            } else if (NEARBY_ASK.containsMatchIn(heard) && d.actions.any { it.action == "web.search" || it.action == "browser.open" }) {
+                val q = Places.term(heard.replace(NEARBY_ASK, " "))
+                log(LogLevel.WARN, "nearby by web search → places.search \"$q\"")
+                d = d.copy(actions = listOf(PlannedAction(self.name, "places.search", buildJsonObject {
+                    put("query", JsonPrimitive(q)); put("near", JsonPrimitive(""))
+                    if (OPEN_NOW.containsMatchIn(heard)) put("open", JsonPrimitive("true")) })), then = "continue")
+            }
+        }
         // "Close all my windows" (owner: list the visible ones, then close them): window.close takes an app or title, and
         // "all" would match any title with "all" in it. A close-everything match lists the windows first instead.
         val closeAll = d.actions.firstOrNull { it.action == "window.close" &&
@@ -2644,6 +2846,8 @@ class Supervisor(
             Triple("android.deletetask", DELETE_WORDS, "to delete a task"),
             Triple("calendar.deleteevent", DELETE_WORDS, "to delete an event"),
             Triple("tasks.deletetask", DELETE_WORDS, "to delete a task"),
+            Triple("email.delete", DELETE_WORDS, "to delete an email"),
+            Triple("message.delete", DELETE_WORDS, "to delete a message"),
             Triple("contacts.deletecontact", DELETE_WORDS, "to delete a contact"),
             Triple("filesystem.write", WRITE_WORDS, "to change or overwrite a file"),
         )) if (heard != null && d.actions.any { it.action == action } && !words.containsMatchIn(heard)) {
@@ -3019,6 +3223,14 @@ class Supervisor(
     private val STOP = setOf("the", "owner", "owner's", "owners", "and", "that", "this", "with", "has", "have", "is", "was", "are", "for")
     private val PROGRESS = Regex("""^\W*(checking|looking|getting|fetching|searching|finding|reading|let me|one sec|hold on|give me a sec)\b""", RegexOption.IGNORE_CASE)
     private val SEND_ACTIONS = setOf("email.send", "email.reply", "message.send")
+    /** "Tell me more about La Paul Pizza" (the place pills send it). */
+    private val MORE_ABOUT = Regex("""^\W*(?:jav\W+)?(?:tell me (?:more )?about|more about|what about|info(?:rmation)? (?:about|on)|details (?:about|of|on))\s+(.+)$""", RegexOption.IGNORE_CASE)
+    private val NEARBY_ASK = Regex("""\b(near\s*(by|me|here)|around (me|here)|close to me|closest|nearest|in my area|walking distance)\b""", RegexOption.IGNORE_CASE)
+    private val OPEN_NOW = Regex("""\b(open now|(that|which) are open|currently open|still open|open right now)\b""", RegexOption.IGNORE_CASE)
+    /** Outcome keys for the apps only (pictures, sites, values to copy, the weather icon, the map), never the model's. */
+    private val UI_ONLY = setOf("images", "sites", "copy", "weather", "places")
+    /** Under texts and chat messages Jav sends (owner; Settings → Advanced → Signatures). */
+    internal val SIGNATURE = "\n(sent by Jav Assistant)"
     private val MAIL_WORD = Regex("""\b(e-?mails?|mail|mails|inbox|gmail|outlook|hotmail)\b""", RegexOption.IGNORE_CASE)
     private val CHAT_WORD = Regex("""\b(chats?|matrix|element|dms?|direct messages?|group chats?|chat rooms?)\b""", RegexOption.IGNORE_CASE)
     private val MAIL_ASK = Regex("""\b((my|the|new|unread|any|check|read|open|latest|last)\s+(\w+\s+)?(e-?mails?|mails?|inbox)|e-?mails|inbox|gmail)\b""", RegexOption.IGNORE_CASE)
@@ -3065,7 +3277,7 @@ class Supervisor(
 
     private val CALC_WORDS = Regex("""\b(calculate|compute|convert|how many|times|plus|minus|divided|squared|square root|percent)\b""", RegexOption.IGNORE_CASE)
     private val TERMINAL_WORDS = Regex("""\b(command|commands|terminal|shell|console|bash|zsh|fish|powershell|cmd|script|run (the |a )?(program |tool )?\S+ (with|in|on)|execute)\b""", RegexOption.IGNORE_CASE)
-    private val DELETE_WORDS = Regex("""\b(delete|remove|erase|trash|bin|get rid of|wipe|clear out|clean up|destroy)\b""", RegexOption.IGNORE_CASE)
+    private val DELETE_WORDS = Regex("""\b(delete|remove|erase|trash|bin|get rid of|wipe|clear out|clean up|destroy|unsend|take back)\b""", RegexOption.IGNORE_CASE)
     private val WRITE_WORDS = Regex("""\b(write|overwrite|replace|edit|change|modify|update|rewrite|fix|correct|rename|put|set|save|empty|clear|add|remove|delete)\b""", RegexOption.IGNORE_CASE)
     private val END_WORDS = Regex("""\b(kill|terminate|force|end|stop|stuck|frozen|freezing|hung|not responding|quit|close|shut)\b""", RegexOption.IGNORE_CASE)
     private val WEATHER_ASK = Regex("""\b(weather|forecast|temperature (outside|today|tomorrow)|how (hot|cold|warm) (is it|will it be)|(will|is) it (rain|snow)|raining|snowing)\b""", RegexOption.IGNORE_CASE)
@@ -3117,6 +3329,15 @@ class Supervisor(
         }
         for (o in outcomes.filter { it.ok }) {
             val data = o.data ?: continue
+            // One place found or asked about (owner: "a suggestion pill when looking at a location to navigate there in your
+            // default map app"): the app opens geo: (phone) or OpenStreetMap's directions (PC).
+            if (o.action == "places.info" || o.action == "places.search") {
+                val f = data["places"]?.let { runCatching { BrainJson.decodeFromJsonElement(Places.Found.serializer(), it) }.getOrNull() }
+                f?.places?.singleOrNull()?.let { p -> links += Suggestion("Navigate to ${p.name}".take(40), "navigate", args = buildJsonObject {
+                    put("lat", JsonPrimitive(p.lat)); put("lon", JsonPrimitive(p.lon)); put("name", JsonPrimitive(p.name)) }) }
+                continue
+            }
+            if (o.action == "osm.add") { str(data["url"])?.let { site(it) }; continue }
             when {
                 o.action == "filesystem.search" && canOpen(o.device) -> (data["files"] as? kotlinx.serialization.json.JsonArray)?.take(3)?.forEach { f ->
                     str((f as? JsonObject)?.get("path"))?.let { file(o.device, it) } }

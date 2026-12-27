@@ -132,6 +132,22 @@ data class Turn(
     val from: String = "",
     /** Background jobs this turn started or asked about ([BackgroundJob.key]): apps show their progress bars. */
     val jobs: List<String> = emptyList(),
+    /** What the owner attached with the + button (apps show them as chips under the words). */
+    val attachments: List<Attachment> = emptyList(),
+)
+
+/**
+ * A file or the location the owner sent with typed input (owner: the + button). [kind]: file | picture | photo | video |
+ * audio | screenshot | location. [path] is on [device] (the one typed on); the location has [lat] / [lon] instead.
+ */
+@Serializable
+data class Attachment(
+    val name: String,
+    val path: String = "",
+    val kind: String = "file",
+    val device: String = "",
+    val lat: Double? = null,
+    val lon: Double? = null,
 )
 
 /**

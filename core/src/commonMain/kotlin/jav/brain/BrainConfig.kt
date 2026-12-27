@@ -110,6 +110,16 @@ data class BrainConfig(
     val suggestions: Boolean = true,
     /** Home location for weather.get when no place is named ("Bucharest", "Cluj-Napoca, Romania"). Owner's setting. */
     val location: String = "",
+    /** Signatures (owner: Settings → Advanced, all on by default, not editable): "\n(sent by Jav Assistant)" under texts
+     *  and chat messages Jav sends, the email module's footer under emails. */
+    val signSms: Boolean = true,
+    val signMessages: Boolean = true,
+    val signEmail: Boolean = true,
+    /** OpenStreetMap editing (owner: "add OSM login features, so I can add POIs"): the owner's own OSM OAuth 2 application
+     *  (public, redirect urn:ietf:wg:oauth:2.0:oob, scopes read_prefs + write_api), and the token signing in gave. */
+    val osmClientId: String = "",
+    val osmToken: String = "",
+    val osmApi: String = "https://api.openstreetmap.org",
 )
 
 /**

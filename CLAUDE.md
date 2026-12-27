@@ -443,3 +443,18 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   wake word: a run of 4 words (or 3 with two of 3+ letters) that Jav said in the last 45 s, or ≥ 35 % of the words, flags it.
   At most one other word → ignored; else the turn's context says "Part of this repeats what you just said aloud (…): it may be
   your own voice … unless it clearly is the owner talking to you and fits the conversation, addressed is false". PartEchoTest.
+- **Signatures** (owner, 2026-12-27: toggles, not editable, all on by default): `signSms` / `signMessages` add "\n(sent by Jav
+  Assistant)" to android-message.send / message.send (`signed`); `signEmail` false sends `footer: false` to the email module.
+- **Places** (owner: "pizza places that are open nearby", "is La Pronto open", "the address of the Polytechnic University"):
+  `places.search {query, near?, open?}` / `places.info {name}` on "this Jav" (`Places.kt`): Overpass around the owner (location.get
+  on the device talked on, then other devices, else `config.location` geocoded) at 1.5 / 5 / 15 km on name, cuisine and the KINDS
+  synonyms; named places by Nominatim, then Photon (English names). `OpeningHours` reads the common opening_hours forms (open now,
+  until when). The outcome's `places` (hidden from the model) is drawn by Javy as a map + pills; one place → a "Navigate to" pill.
+  Guards: "tell me more about X" with X just listed → places.info; nearby asks the model sent to web.search / browser → places.search.
+- **OpenStreetMap edits** (owner: a photo of the hours + name and address typed → "add it to OSM", "a popup … edit it … before
+  pressing send"): `osm.add` (`OsmEdit.kt`, API 0.6: changeset, node, close) only after `confirmOsm` (Javy's editable popup) says
+  Send. Sign-in is OAuth2 PKCE (out-of-band code) with the owner's own app client ID (`osmClientId`, `osmToken`). Not tried live.
+- **Attachments** (owner: the + button): `input(text, attachments)`; the model reads "Attached: …" with paths (`Turn.attachments`);
+  filesystem.read / picture.look of an attachment are served from this device (`readLocal`).
+- email.delete / message.delete (owner: "make it no by default"): off in Jav-DCM's levels, need delete words (DELETE_WORDS).
+- weather.get puts `weather` (WMO code, day / night, temperature) in the outcome: Javy draws the sky icon.
