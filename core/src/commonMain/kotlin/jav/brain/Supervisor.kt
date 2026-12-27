@@ -1638,7 +1638,28 @@ class Supervisor(
      * aren't backed by an action, and say the truth instead. Also: nothing to wait for without actions.
      */
     private fun mailOrChat(d: Decision, heard: String): Decision {
-        val mail = MAIL_WORD.containsMatchIn(heard); val chat = CHAT_WORD.containsMatchIn(heard)
+        val mail = MAIL_WORD.containsMatchIn(heard)
+        // "Send a message / chat to …" is a chat message, never an email (owner); only mail words make it an email.
+        if (!mail && SEND_CHAT.containsMatchIn(heard) && d.actions.any { it.action == "email.send" }) {
+            val dv = _devices.value.firstOrNull { it.connected && "message.send" in it.actions }
+            if (dv != null) {
+                fun str(a: PlannedAction, k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                val swapped = d.actions.map { a -> if (a.action != "email.send") a else PlannedAction(dv.name, "message.send", buildJsonObject {
+                    put("chat", kotlinx.serialization.json.JsonPrimitive(str(a, "to"))); put("text", kotlinx.serialization.json.JsonPrimitive(str(a, "text")))
+                }).also { log(LogLevel.WARN, "email.send for \"$heard\" → message.send") } }
+                return d.copy(actions = swapped)
+            }
+        }
+        if (mail && d.actions.any { it.action == "message.send" }) {
+            val dv = _devices.value.firstOrNull { it.connected && "email.send" in it.actions }
+            if (dv != null) {
+                fun str(a: PlannedAction, k: String) = (a.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                return d.copy(actions = d.actions.map { a -> if (a.action != "message.send") a else PlannedAction(dv.name, "email.send", buildJsonObject {
+                    put("to", kotlinx.serialization.json.JsonPrimitive(str(a, "chat"))); put("text", kotlinx.serialization.json.JsonPrimitive(str(a, "text")))
+                }).also { log(LogLevel.WARN, "message.send for \"$heard\" → email.send") } })
+            }
+        }
+        val chat = CHAT_WORD.containsMatchIn(heard) || SEND_CHAT.containsMatchIn(heard)
         if (mail == chat) return d   // both or neither: the model's call
         val want = if (mail) "email." else "message."
         fun dev(action: String) = _devices.value.firstOrNull { it.connected && action in it.actions }
@@ -2050,6 +2071,7 @@ class Supervisor(
     private val CHAT_WORD = Regex("""\b(chats?|matrix|element|dms?|direct messages?|group chats?|chat rooms?)\b""", RegexOption.IGNORE_CASE)
     private val MAIL_ASK = Regex("""\b((my|the|new|unread|any|check|read|open|latest|last)\s+(\w+\s+)?(e-?mails?|mails?|inbox)|e-?mails|inbox|gmail)\b""", RegexOption.IGNORE_CASE)
     private val CHAT_ASK = Regex("""\b((my|the|new|unread|any|check|read|open|latest|last)\s+(\w+\s+)?(chats?|dms?|direct messages|group chats?)|chats|matrix|element)\b""", RegexOption.IGNORE_CASE)
+    private val SEND_CHAT = Regex("""\b(send|write|reply)\s+(?:\w+\s+){0,3}?(a\s+|an\s+)?(message|chat|dm|matrix message)\b|\bmessage\s+\w+\s+(saying|that|to)\b""", RegexOption.IGNORE_CASE)
     private val UNREAD_WORD = Regex("""\b(new|unread|unseen|anything new)\b""", RegexOption.IGNORE_CASE)
     /** Actions the mail / chat fallback never replaces (the owner asked for something else that changes things). */
     private val MUTATING_GUESS = setOf("email.send", "email.reply", "message.send", "email.archive", "knowledge.remember", "workflows.run")

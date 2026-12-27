@@ -1043,3 +1043,28 @@ class MailOrChatTest {
         assertTrue(gw.calls.isEmpty())
     }
 }
+
+class SendChatTest {
+    private class Gw : DeviceGateway {
+        val calls = mutableListOf<String>()
+        override suspend fun devices() = listOf(
+            DeviceInfo("m", "email", "email", true, listOf("email"), listOf("email.send")),
+            DeviceInfo("c", "matrix", "matrix", true, listOf("message"), listOf("message.send")))
+        override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+            calls += "$action $args"; return ActionOutcome("", action, true, buildJsonObject { put("sent", JsonPrimitive(true)) })
+        }
+    }
+
+    @Test fun sendAMessageIsAChat() {
+        val gw = Gw()
+        var n = 0
+        val b = Supervisor(BrainConfig(), FakeLlm { if (n++ == 0) """{"addressed": true, "say": "Sending.", "actions": [{"device": "email", "action": "email.send", "args": {"to": "Ana", "subject": "Hi", "text": "See you at 6"}}], "then": "continue"}"""
+            else """{"addressed": true, "say": "Sent.", "actions": [], "then": "listen"}""" },
+            { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, object : OutputSink { override suspend fun emit(d: OutputDirective) {} },
+            { System.currentTimeMillis() }, { "now" }).also { it.confirmSend = { _, _ -> true }; it.start() }
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, send a message to Ana saying see you at 6"))
+        runBlocking { withTimeout(5_000) { while (b.turns.value.isEmpty() || b.turns.value.any { it.status in setOf("thinking", "acting") }) delay(10) } }
+        assertTrue(gw.calls.single().startsWith("message.send"), gw.calls.toString())
+        assertTrue("Ana" in gw.calls.single() && "see you at 6" in gw.calls.single().lowercase())
+    }
+}
