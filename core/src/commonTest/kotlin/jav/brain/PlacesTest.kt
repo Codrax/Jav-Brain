@@ -92,3 +92,70 @@ class SignatureTest {
         assertTrue(c.any { it.startsWith("email.send") && it.endsWith("footer=false") }, c.toString())
     }
 }
+
+class PlacesAskTest {
+    private val b = Supervisor(BrainConfig(), FakeLlm { "" }, { null }, StaticKnowledge(Knowledge(personality = "p")), { null },
+        object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, System::currentTimeMillis, { "now" })
+    private fun ask(t: String) = b.placesAsked(t)?.let { it.action + " " + it.args }
+
+    @kotlin.test.Test fun places() {
+        println(listOf("Yo, you device. Look for pizza places nearby.", "Now look for nearby locations for pizza places.", "Look for restaurants near this location",
+            "Which pharmacies are open near me?", "Find me the address of the Polytechnic University of Timisoara", "Is La Pronto open?",
+            "What are pizza places that are open nearby", "pizza near Piata Victoriei").map { it + " → " + ask(it) }.joinToString("\n"))
+        kotlin.test.assertEquals("""places.search {"query":"pizza","near":""}""", ask("Yo, you device. Look for pizza places nearby."))
+        kotlin.test.assertEquals("""places.search {"query":"pizza","near":""}""", ask("Now look for nearby locations for pizza places."))
+        kotlin.test.assertEquals("""places.search {"query":"restaurant","near":""}""", ask("Look for restaurants near this location"))
+        kotlin.test.assertEquals("""places.search {"query":"pharmacy","near":"","open":"true"}""", ask("Which pharmacies are open near me?"))
+        kotlin.test.assertEquals("""places.search {"query":"Polytechnic University of Timisoara","near":""}""", ask("Find me the address of the Polytechnic University of Timisoara"))
+        kotlin.test.assertEquals("""places.info {"name":"La Pronto"}""", ask("Is La Pronto open?"))
+        kotlin.test.assertEquals("""places.search {"query":"pizza","near":"Piata Victoriei"}""", ask("pizza near Piata Victoriei"))
+        kotlin.test.assertEquals(null, ask("Search the web for the best pizza recipes"))
+        kotlin.test.assertEquals(null, ask("Is the door open?"))
+        kotlin.test.assertEquals(null, ask("What's the weather tomorrow?"))
+    }
+}
+
+class FastTasksTest {
+    private val ran = mutableListOf<String>()
+    private val f = FastTasks(object : FastTasks.Host {
+        override val selfName = "this Jav"
+        override fun clock() = 1_798_390_000_000L
+        override fun deviceFor(action: String, kind: String?) = if (action.startsWith("android-")) "phone" else "pc"
+        override suspend fun run(a: PlannedAction): ActionOutcome {
+            ran += "${a.device} ${a.action} ${a.args}"
+            return when (a.action) {
+                "math.calc" -> ActionOutcome(a.device, a.action, true, kotlinx.serialization.json.buildJsonObject { put("result", kotlinx.serialization.json.JsonPrimitive(MathEval.calc(jstr(a.args["expression"])!!))) })
+                "email.viewemails" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"emails":[{"id":"g:1","from":"Ana <a@x.ro>","subject":"Lunch"},{"id":"g:2","from":"Bob","subject":"Invoice"}]}""") as kotlinx.serialization.json.JsonObject)
+                "email.read" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"email":{"subject":"S ${jstr(a.args["email"])}","from":"Ana","text":"Hello there"}}""") as kotlinx.serialization.json.JsonObject)
+                else -> ActionOutcome(a.device, a.action, true)
+            }
+        }
+        override fun placesAsked(text: String): PlannedAction? = null
+        override suspend fun tellAsked(text: String): Decision? = null
+    })
+    private fun jstr(e: kotlinx.serialization.json.JsonElement?) = (e as? kotlinx.serialization.json.JsonPrimitive)?.content
+
+    @kotlin.test.Test fun phrasings() = kotlinx.coroutines.runBlocking {
+        val cases = mapOf(
+            "Jav, what time is it?" to "time", "what's the date today" to "time", "Hey Jav, what is 15 times 23?" to "calc",
+            "check my email please" to "checkemail", "Do I have new emails?" to "checkemail", "next song" to "music", "Pause" to "music",
+            "take a screenshot" to "screenshot", "Open Firefox" to "openapp", "open youtube.com" to "url", "call Alex" to "call",
+            "text Mom saying I'm on my way" to "sendsms", "email Ana saying I'll be late" to "sendemail", "start recording" to "recordstart",
+            "stop recording" to "recordstop", "am I still recording" to "recordstatus", "transcribe my latest voice note" to "transcribe",
+            "lock the screen" to "lock", "put the computer to sleep" to "sleep", "shut down the computer" to "poweroff", "CPU usage" to "usage",
+            "share my clipboard" to "clipboard", "find the file called invoice" to "filesearch", "open report.pdf" to "fileopen",
+            "check my texts on the phone" to "checksms")
+        val wrong = cases.filter { (t, c) -> f.category(t) != c }.map { (t, c) -> "$t → ${f.category(t)} (want $c)" }
+        kotlin.test.assertEquals(emptyList(), wrong)
+        for (t in listOf("what is the capital of France", "open the settings", "tell me a joke", "what time does the shop open tomorrow", "call it a day",
+                "how do I open a file", "play some jazz on spotify", "I think the time is right"))
+            kotlin.test.assertEquals(null, f.category(t), t)
+        val a = f.answer("what is 15 times 23", { true })!!
+        kotlin.test.assertTrue("345" in a.say, a.say)
+        val m = f.answer("check my email", { true })!!
+        println(m.say); m.steps.forEach { println(it.label) }
+        kotlin.test.assertTrue(m.say.contains("2"), m.say)
+        kotlin.test.assertEquals(3, m.steps.size)
+        kotlin.test.assertEquals(null, f.answer("what time is it", { it != "time" }))
+    }
+}

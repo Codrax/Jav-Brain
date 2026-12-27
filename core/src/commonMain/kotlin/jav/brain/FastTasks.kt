@@ -1,0 +1,463 @@
+package jav.brain
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+
+/**
+ * Fast simple tasks (owner, 2026-12-27: "a dataset of case-insensitive questions in english … a switch for each category …
+ * these work without a model loaded … template answers, maybe a few variations for each so answers are not stale. They can
+ * also run actions and save the result of each action, then do something with that … super-fast question map").
+ *
+ * A request that is one of these phrasings (the whole request, after the name and "please": nothing else said) is answered
+ * here: its actions run through the brain as usual (levels, Ask popups, jobs), the answer comes from a template filled with
+ * their results. Anything else goes to the model. Off by default; on by default on phones and slow devices (the host decides).
+ */
+class FastTasks internal constructor(private val host: Host) {
+
+    /** One switch in Settings. [examples] are what the owner may say (shown under the switch). */
+    data class Category(val id: String, val title: String, val examples: List<String>)
+
+    /** What the brain gives this: its devices and actions, without the model. */
+    internal interface Host {
+        val selfName: String
+        fun clock(): Long
+        /** The device to run [action] on: of [kind] ("phone" / "computer") when one was named, else the one talked on. Null = none has it. */
+        fun deviceFor(action: String, kind: String?): String?
+        suspend fun run(a: PlannedAction): ActionOutcome
+        fun placesAsked(text: String): PlannedAction?
+        suspend fun tellAsked(text: String): Decision?
+    }
+
+    /** The answer: what was said, and each action that ran with its result (the turn's steps). */
+    class Answer(val category: String, val say: String, val steps: List<Step>)
+
+    private class Match(val category: String, val go: suspend () -> Answer?)
+
+    /** The category this request belongs to, if it's one of the phrasings (nothing runs). */
+    fun category(text: String): String? = match(text, { true })?.category
+
+    /** Answers [text] if it's one of the phrasings of an [enabled] category; null = not one (the model answers). */
+    suspend fun answer(text: String, enabled: (String) -> Boolean): Answer? = match(text, enabled)?.go?.invoke()
+
+    // ------------------------------------------------------------------ the phrasings
+
+    private fun match(text0: String, enabled: (String) -> Boolean): Match? {
+        val (text, kind) = clean(text0)
+        if (text.isBlank()) return null
+        for (r in rules) {
+            if (!enabled(r.category)) continue
+            val m = r.re.matchEntire(text) ?: continue
+            val go = r.make(m, text, kind) ?: continue
+            return Match(r.category, go)
+        }
+        return null
+    }
+
+    private class Rule(val category: String, val re: Regex, val make: (MatchResult, String, String?) -> (suspend () -> Answer?)?)
+    private fun rule(category: String, pattern: String, make: (MatchResult, String, String?) -> (suspend () -> Answer?)?) =
+        Rule(category, Regex(pattern, setOf(RegexOption.IGNORE_CASE)), make)
+
+    private val rules: List<Rule> = listOf(
+        // Time and date: no action.
+        rule("time", """(?:what(?:'s| is) the (?:time|current time)(?: now| right now)?|what time is it(?: now| right now)?|what time it is|tell me the time|(?:the |current )?time(?: now)?|do you know (?:what time it is|the time))""") { _, _, _ ->
+            { val (h, mi) = hm(); val t = "$h:$mi"
+              Answer("time", pick("It's $t.", "The time is $t.", "$t right now.", "It's $t now."), emptyList()) } },
+        rule("time", """(?:what(?:'s| is) (?:the date|today'?s date|the day)(?: today)?|what day is (?:it|today)(?: today)?|what date is it(?: today)?|today'?s date|(?:the )?date(?: today)?)""") { _, _, _ ->
+            { val f = cronFields(host.clock()); val d = "${DAYS[f[4]]}, ${f[2]} ${MONTHS[f[3] - 1]}"
+              Answer("time", pick("Today is $d.", "It's $d.", "$d."), emptyList()) } },
+
+        // Calculations: only when the calculator reads it ("what is the capital of France" isn't one).
+        rule("calc", """(?:what(?:'s| is)|calculate|compute|how much is|solve|work out)\s+(.+)""") { m, _, _ ->
+            val expr = m.groupValues[1].trim().trimEnd('?', '=')
+            val ok = runCatching { MathEval.calc(expr) }.isSuccess && expr.any { it.isDigit() }
+            if (!ok) null else ({
+                val (o, s) = one("calc", PlannedAction(host.selfName, "math.calc", obj("expression" to expr)))
+                val r = o.str("result")
+                if (!o.ok || r == null) failed("calc", o, s) else Answer("calc", pick("That's $r.", "It's $r.", "$expr is $r.", "$r."), s)
+            })
+        },
+
+        // Places on the map (the brain's own search, as for the model).
+        rule("places", """.*\b(?:near|nearby|nearest|closest|around (?:me|here)|address of|directions to|open now|is .+ open)\b.*|.*\b(?:places?|restaurants?|caf(?:e|é)s?|pharmac(?:y|ies)|supermarkets?|pizzerias?|hotels?|bars?|atms?|gas stations?)\b.*""") { _, text, _ ->
+            val a = host.placesAsked(text) ?: return@rule null
+            ({ places(a) })
+        },
+
+        // Weather (a few words only: "what's the weather like?", "how's the weather today?").
+        rule("weather", """(?:what(?:'s| is) the weather(?: like)?|how(?:'s| is) the weather|weather|the weather)(?: (?:today|now|right now|outside|like))?(?: (?:in|for) (.+))?""") { m, _, _ ->
+            val place = m.groupValues[1].trim()
+            ({
+                val (o, s) = one("weather", PlannedAction(host.selfName, "weather.get", obj("place" to place)))
+                val w = (o.data?.get("weather") as? JsonObject)
+                if (!o.ok || w == null) failed("weather", o, s) else {
+                    val t = w.str("temp"); val sky = w.str("sky").orEmpty().lowercase(); val where = w.str("place").orEmpty()
+                    val at = if (where.isNotBlank()) " in $where" else ""
+                    Answer("weather", pick("It's $t °C and $sky$at.", "$t °C$at, $sky.", "Right now$at: $sky, $t °C."), s)
+                }
+            })
+        },
+
+        // Files: find, open.
+        rule("fileopen", """open (?:the |my |that )?(?:file|document|pdf|picture|photo|image|video|spreadsheet)\s+(?:called |named )?(.+)|open (?:the |my )?([^/\s][^/]*\.(?:pdf|docx?|odt|xlsx?|ods|pptx?|txt|md|png|jpe?g|webp|gif|mp4|mkv|mov|mp3|m4a|wav|zip|csv|json))""") { m, _, kind ->
+            val q = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim()
+            val dev = host.deviceFor("filesystem.search", kind) ?: return@rule null
+            ({
+                val (o, s) = one("fileopen", PlannedAction(dev, "filesystem.search", obj("query" to q, "limit" to "5")))
+                val f = o.list("files").firstOrNull { it.str("dir") != "true" } ?: o.list("files").firstOrNull()
+                val path = f?.str("path")
+                when {
+                    !o.ok -> failed("fileopen", o, s)
+                    path == null -> Answer("fileopen", pick("I couldn't find a file called $q.", "No file called $q here."), s)
+                    host.deviceFor("launch.open", kind) == null -> Answer("fileopen", "Found it: ${path.substringAfterLast('/')}, but I can't open files there.", s)
+                    else -> {
+                        val (o2, s2) = one("fileopen", PlannedAction(dev, "launch.open", obj("path" to path)), s.size)
+                        if (!o2.ok) failed("fileopen", o2, s + s2) else Answer("fileopen", pick("Opening ${path.substringAfterLast('/')}.", "Here's ${path.substringAfterLast('/')}."), s + s2)
+                    }
+                }
+            })
+        },
+        rule("filesearch", """(?:find|search for|look for|locate|where(?:'s| is| are))\s+(?:the |my |a |all )?(?:files?|documents?|pdfs?|folders?)\s+(?:called |named |with |about |for )?(.+)|(?:find|search for|look for|locate)\s+(?:the |my |a |all )?(.+?)\s+(?:files?|documents?|pdfs?|folders?)""") { m, _, kind ->
+            val q = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim()
+            val dev = host.deviceFor("filesystem.search", kind) ?: return@rule null
+            ({
+                val (o, s) = one("filesearch", PlannedAction(dev, "filesystem.search", obj("query" to q, "limit" to "10")))
+                val files = o.list("files").mapNotNull { it.str("path")?.substringAfterLast('/') }
+                when {
+                    !o.ok -> failed("filesearch", o, s)
+                    files.isEmpty() -> Answer("filesearch", pick("I couldn't find anything called $q.", "Nothing called $q here."), s)
+                    files.size == 1 -> Answer("filesearch", pick("Found one: ${files[0]}.", "There's ${files[0]}."), s)
+                    else -> Answer("filesearch", pick("I found ${files.size}:", "Found ${files.size}:", "Here are ${files.size}:") +
+                        "\n" + files.take(8).joinToString("\n") { "• $it" }, s)
+                }
+            })
+        },
+
+        // Email: check (each unread one read: title and text shown), send.
+        rule("checkemail", """(?:check|read|show|get|open)(?: me)?(?: my| the)?(?: new| unread| latest| recent)? (?:e-?mails?|mails?|inbox)|(?:do i have|are there|is there|any|got any)(?: any)?(?: new| unread)? (?:e-?mails?|mails?)|what(?:'s| is) (?:new )?in my inbox|(?:new|unread) (?:e-?mails?|mails?)""") { _, text, _ ->
+            val dev = host.deviceFor("email.viewemails", null) ?: return@rule null
+            val latest = Regex("(?i)\\b(latest|recent|last)\\b").containsMatchIn(text)
+            ({ checkEmail(dev, latest) })
+        },
+        rule("sendemail", """(?:send (?:an? )?e-?mail to|e-?mail|write (?:an? )?e-?mail to)\s+(.+?)\s+(?:saying|that says|that|about|with|telling (?:him|her|them)|:)\s+(.+)""") { m, _, _ ->
+            val dev = host.deviceFor("email.send", null) ?: return@rule null
+            val to = m.groupValues[1].trim(); val body = m.groupValues[2].trim()
+            ({
+                val subject = body.split(Regex("\\s+")).take(6).joinToString(" ").trimEnd('.', ',').replaceFirstChar { it.uppercase() }
+                val (o, s) = one("sendemail", PlannedAction(dev, "email.send", obj("to" to to, "subject" to subject, "text" to sentence(body))))
+                if (!o.ok) failed("sendemail", o, s) else Answer("sendemail", pick("Sent your email to $to.", "Email sent to $to.", "Done, $to has it."), s)
+            })
+        },
+
+        // Chats (Matrix) and texts: send, check.
+        rule("sendmessage", """(?:send (?:a )?(?:matrix |chat )?message to|message)\s+(.+?)\s+(?:on matrix\s+)?(?:saying|that says|that|telling (?:him|her|them)|:)\s+(.+)""") { m, _, kind ->
+            val to = m.groupValues[1].trim(); val body = m.groupValues[2].trim()
+            val chat = host.deviceFor("message.send", null)
+            val sms = host.deviceFor("android-message.send", kind)
+            when {
+                chat != null -> ({
+                    val (o, s) = one("sendmessage", PlannedAction(chat, "message.send", obj("chat" to to, "text" to sentence(body))))
+                    if (!o.ok) failed("sendmessage", o, s) else Answer("sendmessage", pick("Sent to $to.", "Message sent to $to.", "Done, $to has it."), s)
+                })
+                sms != null -> ({ sendSms(sms, to, body) })
+                else -> null
+            }
+        },
+        rule("sendsms", """(?:send (?:an? )?(?:text|sms|text message) to|text|sms)\s+(.+?)\s+(?:saying|that says|that|telling (?:him|her|them)|:)\s+(.+)""") { m, _, kind ->
+            val dev = host.deviceFor("android-message.send", kind ?: "phone") ?: return@rule null
+            val to = m.groupValues[1].trim(); val body = m.groupValues[2].trim()
+            ({ sendSms(dev, to, body) })
+        },
+        rule("checksms", """(?:check|read|show|get)(?: me)?(?: my| the)?(?: new| unread| latest| recent| last)? (?:texts|text messages|sms(?:es)?|messages)|(?:do i have|are there|any|got any)(?: any)?(?: new| unread)? (?:texts|text messages|sms(?:es)?|messages)|(?:new|unread) (?:texts|text messages|sms)""") { _, _, kind ->
+            val dev = host.deviceFor("android-message.list", kind ?: "phone") ?: return@rule null
+            ({
+                val (o, s) = one("checksms", PlannedAction(dev, "android-message.list", obj("limit" to "5")))
+                val msgs = o.list("messages")
+                when {
+                    !o.ok -> failed("checksms", o, s)
+                    msgs.isEmpty() -> Answer("checksms", pick("No texts lately.", "Nothing new in your texts."), s)
+                    else -> {
+                        val lines = msgs.take(5).map { mm -> "• ${who(mm.str("from"))}, ${mm.str("ago").orEmpty()}: ${mm.str("text").orEmpty().take(160)}" }
+                        Answer("checksms", pick("Your latest texts:", "Here are your latest texts:", "Latest texts:") + "\n" + lines.joinToString("\n"), s)
+                    }
+                }
+            })
+        },
+
+        // Calls.
+        rule("call", """(?:call|phone|dial|ring)\s+(?!it\b|that\b|me\b|this\b|the (?:police|ambulance|function)\b)(.+?)(?:\s+(?:on|from) (?:my |the )?phone)?""") { m, _, kind ->
+            val dev = host.deviceFor("android-call.dial", kind ?: "phone") ?: return@rule null
+            val to = m.groupValues[1].trim()
+            ({
+                val (o, s) = one("call", PlannedAction(dev, "android-call.dial", obj("to" to to)))
+                if (!o.ok) failed("call", o, s) else Answer("call", pick("Calling $to.", "Calling $to now.", "Dialing $to."), s)
+            })
+        },
+
+        // Voice notes.
+        rule("recordstart", """(?:start|begin) (?:a |the )?(?:recording|voice note|voice memo|audio note)(?: now)?|start recording(?: a voice note)?|record (?:a )?(?:voice note|voice memo|note|this)|take (?:a )?voice (?:note|memo)""") { _, _, kind ->
+            val dev = host.deviceFor("voice.record", kind) ?: return@rule null
+            ({
+                val (o, s) = one("recordstart", PlannedAction(dev, "voice.record", JsonObject(emptyMap())))
+                if (!o.ok) failed("recordstart", o, s) else Answer("recordstart", pick("Recording.", "Recording started.", "I'm recording."), s)
+            })
+        },
+        rule("recordstatus", """(?:is it|are you|am i) (?:still )?recording|recording status|status of the recording|how long (?:have i been|has it been|is the recording|have you been) recording|how long is the recording(?: so far)?""") { _, _, kind ->
+            val dev = host.deviceFor("voice.status", kind) ?: return@rule null
+            ({
+                val (o, s) = one("recordstatus", PlannedAction(dev, "voice.status", JsonObject(emptyMap())))
+                when {
+                    !o.ok -> failed("recordstatus", o, s)
+                    o.str("recording") == "true" -> Answer("recordstatus", pick("Recording for ${o.str("for")}.", "Still recording: ${o.str("for")} so far."), s)
+                    else -> Answer("recordstatus", pick("Not recording right now.", "Nothing's being recorded."), s)
+                }
+            })
+        },
+        rule("recordstop", """(?:stop|end|finish|save) (?:the |my |this )?(?:recording|voice note|voice memo)|stop recording""") { _, _, kind ->
+            val dev = host.deviceFor("voice.stop", kind) ?: return@rule null
+            ({
+                val (o, s) = one("recordstop", PlannedAction(dev, "voice.stop", JsonObject(emptyMap())))
+                if (!o.ok) failed("recordstop", o, s)
+                else Answer("recordstop", o.str("length")?.let { pick("Saved, $it.", "Stopped and saved: $it.", "Done, $it saved.") } ?: "Saved.", s)
+            })
+        },
+        rule("transcribe", """transcribe (?:my |the |that )?(?:latest |last |newest )?(?:voice note|recording|voice memo|note)""") { _, _, kind ->
+            val dev = host.deviceFor("voice.transcribe", kind) ?: return@rule null
+            ({
+                val (o, s) = one("transcribe", PlannedAction(dev, "voice.transcribe", JsonObject(emptyMap())))
+                when {
+                    !o.ok -> failed("transcribe", o, s)
+                    o.str("state") == "done" -> Answer("transcribe", pick("Done: the text is next to the recording.", "Transcribed, it's saved next to the recording."), s)
+                    else -> Answer("transcribe", pick("Transcribing it now.", "On it: I'll tell you when the text is ready."), s)
+                }
+            })
+        },
+
+        // Another Jav ("tell the phone to …"): the brain's own direct path.
+        rule("tell", """(?:tell|ask|send a message to) (?:jav|javy) on .+|(?:tell|ask) (?:my |the )?(?:computer|pc|desktop|laptop|phone|mobile|tablet) (?:to|that) .+""") { _, text, _ ->
+            ({ tell(text) })
+        },
+
+        // The device itself.
+        rule("lock", """lock (?:the |my |this )?(?:screen|computer|pc|laptop|phone|device)|lock it""") { _, _, kind ->
+            simple("lock", "lock.screen", kind, listOf("Locked.", "Screen locked.", "Done, it's locked."))
+        },
+        rule("sleep", """(?:put|send) (?:the |my |this )?(?:computer|pc|laptop|desktop) to sleep|suspend (?:the |my |this )?(?:computer|pc|laptop|desktop)|(?:the |my )?(?:computer|pc|laptop) to sleep|sleep (?:the |my )?(?:computer|pc|laptop)""") { _, _, kind ->
+            simple("sleep", "sleep.now", kind ?: "computer", listOf("Going to sleep.", "Putting it to sleep.", "Good night."))
+        },
+        rule("poweroff", """(?:shut down|shutdown|power off|turn off|switch off)\s+(?:the |my |this )?(?:computer|pc|laptop|desktop|phone)|shut (?:the |my )?(?:computer|pc|laptop|desktop) (?:down|off)""") { _, text, kind ->
+            val k = kind ?: if (Regex("(?i)phone").containsMatchIn(text)) "phone" else "computer"
+            simple("poweroff", "poweroff.now", k, listOf("Shutting down.", "Powering off.", "Turning it off."))
+        },
+        rule("usage", """(?:what(?:'s| is) (?:using|eating|hogging) (?:my |the )?(?:cpu|memory|ram|processor)|how (?:busy|loaded) is (?:my |the |this )?(?:computer|pc|laptop|phone|device|cpu)|(?:cpu|memory|ram|system|device|resource|gpu) (?:usage|load)|how much (?:cpu|memory|ram)(?: is| am i| are)?(?: being)? (?:used|using|free|left|in use)|check (?:my |the )?(?:cpu|memory|ram|system|device)(?: usage)?)""") { _, _, kind ->
+            val dev = host.deviceFor("usage.get", kind) ?: return@rule null
+            ({
+                val (o, s) = one("usage", PlannedAction(dev, "usage.get", JsonObject(emptyMap())))
+                if (!o.ok) failed("usage", o, s) else {
+                    val parts = listOfNotNull(o.str("cpuPercent")?.let { "CPU $it %" }, o.str("memoryPercent")?.let { "memory $it % used" },
+                        o.str("gpuPercent")?.let { "GPU $it %" }).joinToString(", ")
+                    val busy = o.str("busiest")?.takeIf { it.isNotBlank() && it != "nothing busy" }
+                    Answer("usage", (parts.ifBlank { "No numbers from it." }).replaceFirstChar { it.uppercase() } + "." + (busy?.let { " Busiest: $it." } ?: ""), s)
+                }
+            })
+        },
+
+        // The browser, the clipboard, music, apps, screenshots.
+        rule("url", """(?:open|go to|visit|browse to|show me)\s+(?:the )?(?:website |site |page |url )?((?:https?://)?[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|ro|de|uk|eu|app|xyz|info|co|me|tv|gov|edu|fr|it|es|nl|ai|gg)(?:/\S*)?)""") { m, _, kind ->
+            val dev = host.deviceFor("browser.open", kind) ?: return@rule null
+            val url = m.groupValues[1].let { if (it.startsWith("http")) it else "https://$it" }
+            ({
+                val (o, s) = one("url", PlannedAction(dev, "browser.open", obj("url" to url)))
+                val host = url.substringAfter("://").substringBefore('/')
+                if (!o.ok) failed("url", o, s) else Answer("url", pick("Opening $host.", "Here's $host.", "$host is open."), s)
+            })
+        },
+        rule("clipboard", """(?:share|send|copy|sync|move)\s+(?:my |the |this )?clipboard(?: (?:to|with) .+)?|(?:send|copy|share) what i (?:just )?copied(?: (?:to|with) .+)?""") { _, _, _ ->
+            ({
+                val (o, s) = one("clipboard", PlannedAction(host.selfName, "clipboard.share", obj("from" to "")))
+                if (!o.ok) failed("clipboard", o, s) else Answer("clipboard", pick("Shared your clipboard.", "Your clipboard is on the other devices now.", "Done, it's copied over."), s)
+            })
+        },
+        rule("music", """(?:play )?(?:the )?next(?: song| track| one)?|skip(?: (?:this|the))?(?: song| track)?|(?:play )?(?:the )?previous(?: song| track| one)?|(?:go )?back (?:a|one) (?:song|track)|last (?:song|track)|pause(?: (?:the )?(?:music|song|video|playback|it))?|stop the music|(?:play|resume|unpause)(?: (?:the )?(?:music|song|playback|it))?|continue (?:the )?(?:music|song|playback)|play pause|play/pause""") { m, _, kind ->
+            val w = m.value.lowercase()
+            val key = when {
+                "play pause" in w || "play/pause" in w -> "play_pause"
+                "next" in w || "skip" in w -> "next"
+                "previous" in w || "back" in w || "last" in w -> "previous"
+                "pause" in w || "stop" in w -> "pause"
+                else -> "play"
+            }
+            val dev = host.deviceFor("media.key", kind) ?: return@rule null
+            ({
+                val (o, s) = one("music", PlannedAction(dev, "media.key", obj("key" to key)))
+                if (!o.ok) failed("music", o, s) else Answer("music", when (key) {
+                    "next" -> pick("Next one.", "Skipped.", "Next song.")
+                    "previous" -> pick("Back one.", "Previous song.", "Going back.")
+                    "pause" -> pick("Paused.", "Pausing.", "Paused it.")
+                    "play" -> pick("Playing.", "Resuming.", "Back on.")
+                    else -> pick("Done.", "Okay.")
+                }, s)
+            })
+        },
+        rule("screenshot", """(?:take|grab|make|capture|get)\s+(?:a |the |me a )?screen ?shot(?: of (?:the|my) (?:screen|computer|phone))?|screen ?shot|capture (?:the|my) screen""") { _, _, kind ->
+            val dev = host.deviceFor("screenshot.save", kind) ?: return@rule null
+            ({
+                val (o, s) = one("screenshot", PlannedAction(dev, "screenshot.save", JsonObject(emptyMap())))
+                if (!o.ok) failed("screenshot", o, s) else Answer("screenshot", pick("Took a screenshot.", "Screenshot saved.", "Got it, it's saved."), s)
+            })
+        },
+        rule("openapp", """(?:open|launch|start|run|fire up)\s+(?:the |my )?(?:app |application |program )?(?!(?:your|jav'?s|the) settings\b|settings\b|a |an |my |the )([\w][\w .+-]{0,38}?)(?: app| application| program)?""") { m, _, kind ->
+            val name = m.groupValues[1].trim()
+            if (Regex("(?i)\\b(file|folder|workflow|recording|voice note|note|website|link|email|chat|message|door|window|tab|it|that|this|timer|alarm)s?\\b").containsMatchIn(name)) return@rule null
+            val dev = host.deviceFor("launch.app", kind) ?: return@rule null
+            ({
+                val (o, s) = one("openapp", PlannedAction(dev, "launch.app", obj("name" to name)))
+                if (!o.ok) failed("openapp", o, s) else Answer("openapp", pick("Opening $name.", "Starting $name.", "$name is coming up."), s)
+            })
+        },
+    )
+
+    // ------------------------------------------------------------------ chains
+
+    private suspend fun places(a: PlannedAction): Answer {
+        val (o, s) = one("places", a)
+        if (!o.ok) return failed("places", o, s)
+        val f = (o.data?.get("places") as? JsonObject)?.let { runCatching { BrainJson.decodeFromJsonElement(Places.Found.serializer(), it) }.getOrNull() }
+        val list = f?.places.orEmpty()
+        if (list.isEmpty()) return Answer("places", f?.note?.takeIf { it.isNotBlank() } ?: pick("I couldn't find any.", "Nothing like that around here."), s)
+        if (a.action == "places.info" || list.size == 1) {
+            val p = list.first()
+            val bits = listOfNotNull(p.openText.takeIf { it.isNotBlank() }, p.address.takeIf { it.isNotBlank() }?.let { "at $it" },
+                Places.distanceText(p.distanceM).takeIf { it.isNotBlank() }?.let { "$it away" }).joinToString(", ")
+            val extra = listOfNotNull(p.phone.takeIf { it.isNotBlank() }?.let { "Phone: $it." }, p.hours.takeIf { it.isNotBlank() }?.let { "Hours: $it." }).joinToString(" ")
+            return Answer("places", "${p.name}" + (if (bits.isNotBlank()) ": $bits." else ".") + (if (extra.isNotBlank()) "\n$extra" else ""), s)
+        }
+        val top = list.take(3).joinToString("; ") { p -> listOfNotNull(p.name, Places.distanceText(p.distanceM).takeIf { it.isNotBlank() }, p.openText.takeIf { it.isNotBlank() }).joinToString(", ") }
+        return Answer("places", pick("I found ${list.size}. ", "Here are ${list.size}. ", "${list.size} nearby. ") + "Closest: $top.", s)
+    }
+
+    /** Unread emails (or the latest), then each one read: its title and text shown, the count said (owner's example). */
+    private suspend fun checkEmail(dev: String, latest: Boolean): Answer {
+        val args = if (latest) obj("limit" to "5") else obj("unread" to "true", "limit" to "10")
+        val (o, s) = one("checkemail", PlannedAction(dev, "email.viewemails", args))
+        if (!o.ok) return failed("checkemail", o, s)
+        val mails = o.list("emails")
+        if (mails.isEmpty()) return Answer("checkemail", if (latest) "Your inbox is empty." else pick("No new emails.", "Nothing new in your inbox.", "You're all caught up."), s)
+        val steps = s.toMutableList()
+        val read = mutableListOf<String>()
+        for (m in mails.take(5)) {
+            val id = m.str("id") ?: continue
+            val a = PlannedAction(dev, "email.read", obj("email" to id))
+            val r = host.run(a)
+            val e = r.data?.get("email") as? JsonObject
+            val title = e?.str("subject") ?: m.str("subject").orEmpty()
+            val from = who(e?.str("from") ?: m.str("from"))
+            val body = e?.str("text").orEmpty().replace(Regex("\\s+"), " ").trim().take(400)
+            steps += Step(steps.size + 1, "fast: read the email", "", listOf(a), listOf(r), label = "${steps.size}. $title, from $from" + if (body.isNotBlank()) ": $body" else "")
+            read += "$from: $title"
+        }
+        val n = mails.size
+        val head = if (latest) "Your latest emails:" else when (n) { 1 -> pick("You have one new email.", "One new email."); else -> pick("You have $n new emails.", "$n new emails.") }
+        return Answer("checkemail", head + "\n" + read.joinToString("\n") { "• $it" }, steps)
+    }
+
+    private suspend fun tell(text: String): Answer? {
+        val d = host.tellAsked(text) ?: return null
+        val outs = d.actions.map { host.run(it) }
+        val s = if (d.actions.isEmpty()) emptyList() else listOf(Step(1, "fast: tell", d.say, d.actions, outs))
+        val bad = outs.firstOrNull { !it.ok }
+        return if (bad != null) failed("tell", bad, s) else Answer("tell", d.say.ifBlank { "Sent." }, s)
+    }
+
+    private suspend fun sendSms(dev: String, to: String, body: String): Answer {
+        val (o, s) = one("sendsms", PlannedAction(dev, "android-message.send", obj("to" to to, "text" to sentence(body))))
+        return if (!o.ok) failed("sendsms", o, s) else Answer("sendsms", pick("Texted $to.", "Sent your text to $to.", "Done, $to has it."), s)
+    }
+
+    private fun simple(cat: String, action: String, kind: String?, says: List<String>): (suspend () -> Answer?)? {
+        val dev = host.deviceFor(action, kind) ?: return null
+        return {
+            val (o, s) = one(cat, PlannedAction(dev, action, JsonObject(emptyMap())))
+            if (!o.ok) failed(cat, o, s) else Answer(cat, says.random(), s)
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private suspend fun one(cat: String, a: PlannedAction, n0: Int = 0): Pair<ActionOutcome, List<Step>> {
+        val r = host.run(a)
+        return r to listOf(Step(n0 + 1, "fast: $cat", "", listOf(a), listOf(r)))
+    }
+
+    private fun failed(cat: String, o: ActionOutcome, s: List<Step>): Answer {
+        val e = o.error.orEmpty()
+        return Answer(cat, when {
+            e.startsWith("not done", true) || e.contains("declined", true) || e.contains("owner said no", true) -> "Okay, I didn't."
+            e.isBlank() -> "Sorry, that didn't work."
+            else -> "Sorry, that didn't work: ${e.trimEnd('.')}."
+        }, s)
+    }
+
+    private fun hm(): Pair<Int, String> { val f = cronFields(host.clock()); return f[1] to f[0].toString().padStart(2, '0') }
+    private fun pick(vararg s: String) = s.random()
+    private fun sentence(t: String) = t.trim().replaceFirstChar { it.uppercase() }.let { if (it.last() in ".!?") it else "$it." }
+    private fun who(s: String?) = s.orEmpty().substringBefore(" <").substringBefore(" (").trim().trim('"').ifBlank { s.orEmpty() }
+    private fun obj(vararg p: Pair<String, String>) = buildJsonObject { p.forEach { (k, v) -> put(k, v) } }
+    private fun ActionOutcome.str(k: String) = (data?.get(k) as? JsonPrimitive)?.contentOrNull
+    private fun ActionOutcome.list(k: String) = (data?.get(k) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+    private fun JsonObject.str(k: String) = (get(k) as? JsonPrimitive)?.contentOrNull
+
+    companion object {
+        /** The switches (Settings → Fast simple tasks), in that order. */
+        val CATEGORIES = listOf(
+            Category("time", "Time and date", listOf("What time is it?", "What's the date today?")),
+            Category("places", "Location search", listOf("Pizza places nearby", "Which pharmacies are open near me?", "Is La Pronto open?")),
+            Category("calc", "Calculations", listOf("What is 15 times 23?", "Calculate 2 to the power of 10")),
+            Category("weather", "Weather", listOf("What's the weather like?", "Weather in London")),
+            Category("filesearch", "File search", listOf("Find the file called invoice", "Find my PDF files about taxes")),
+            Category("fileopen", "File open", listOf("Open the file called invoice", "Open report.pdf")),
+            Category("sendemail", "Send email", listOf("Email Ana saying I'll be late")),
+            Category("checkemail", "Check email", listOf("Check my email", "Do I have new emails?")),
+            Category("sendmessage", "Send message", listOf("Message Alex saying see you at 8")),
+            Category("checksms", "Check SMS", listOf("Check my texts", "Any new texts?")),
+            Category("sendsms", "Send SMS", listOf("Text Mom saying I'm on my way")),
+            Category("call", "Call contact", listOf("Call Alex")),
+            Category("recordstart", "Start record", listOf("Start recording", "Take a voice note")),
+            Category("recordstatus", "Check record status", listOf("Am I still recording?", "How long have I been recording?")),
+            Category("recordstop", "End record", listOf("Stop recording")),
+            Category("transcribe", "Record transcribe", listOf("Transcribe my latest voice note")),
+            Category("tell", "Tell device", listOf("Tell the phone to play some music")),
+            Category("lock", "Lock screen", listOf("Lock the screen", "Lock the computer")),
+            Category("sleep", "Sleep", listOf("Put the computer to sleep")),
+            Category("poweroff", "Power off", listOf("Shut down the computer")),
+            Category("usage", "Device usage", listOf("CPU usage", "What's using my memory?")),
+            Category("url", "Open URL", listOf("Open youtube.com", "Go to wikipedia.org")),
+            Category("clipboard", "Clipboard", listOf("Share my clipboard", "Send what I copied to the phone")),
+            Category("music", "Music (next, previous, play / pause)", listOf("Next song", "Pause", "Play", "Previous track")),
+            Category("openapp", "Open app", listOf("Open Firefox", "Launch Spotify")),
+            Category("screenshot", "Screenshot", listOf("Take a screenshot")),
+        )
+        private val DAYS = listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+        private val MONTHS = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+
+        private val LEAD = Regex("""^(?:(?:hey|hi|ok|okay|yo)\s+)?(?:jav jav|jav|javy|jarvis|java|jeff|you device)\b[\s,.!:]*""", RegexOption.IGNORE_CASE)
+        private val POLITE = Regex("""^(?:(?:please|can you|could you|would you|will you|i want you to|i'd like you to|i need you to|go ahead and|just)\s+)+""", RegexOption.IGNORE_CASE)
+        private val TAIL = Regex("""(?:[\s,]+(?:please|for me|thanks|thank you|now please|real quick))+$""", RegexOption.IGNORE_CASE)
+        private val ON_DEVICE = Regex("""\s+on (?:the |my |this )?(phone|mobile|computer|pc|laptop|desktop)$""", RegexOption.IGNORE_CASE)
+
+        /** The request without the name, "please" and "on the phone" (which picks the device): (words, "phone" / "computer" / null). */
+        internal fun clean(t: String): Pair<String, String?> {
+            var s = t.trim().trimEnd('.', '?', '!', ' ')
+            s = LEAD.replace(s, "").trim()
+            s = POLITE.replace(s, "").trim()
+            s = TAIL.replace(s, "").trim().trimEnd('.', '?', '!', ',', ' ')
+            var kind: String? = null
+            ON_DEVICE.find(s)?.let { m -> kind = if (m.groupValues[1].lowercase() in setOf("phone", "mobile")) "phone" else "computer"; s = s.removeRange(m.range).trim() }
+            return s to kind
+        }
+    }
+}

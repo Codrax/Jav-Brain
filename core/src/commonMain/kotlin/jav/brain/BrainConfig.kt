@@ -118,6 +118,8 @@ data class BrainConfig(
     /** OpenStreetMap editing (owner: "add OSM login features, so I can add POIs"): the token signing in gave
      *  (Jav's own OSM app, OsmEdit.CLIENT_ID). */
     val osmToken: String = "",
+    /** Fast simple tasks (FastTasks): a switch per category id; missing = the host's default (Supervisor.fastDefault). */
+    val fastTasks: Map<String, Boolean> = emptyMap(),
     val osmApi: String = "https://api.openstreetmap.org",
 )
 

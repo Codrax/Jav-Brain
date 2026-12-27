@@ -104,6 +104,24 @@ class Supervisor(
     private val online = Online({ config }, clock)
     private val places = Places(clock)
     val osm = OsmEdit({ config })
+
+    /** Fast simple tasks on by default (owner: phones and low-end devices; the host sets it). */
+    @Volatile var fastDefault = false
+    fun fastOn(category: String) = config.fastTasks[category] ?: fastDefault
+    internal val fast = FastTasks(object : FastTasks.Host {
+        override val selfName get() = self.name
+        override fun clock() = this@Supervisor.clock()
+        override fun deviceFor(action: String, kind: String?): String? {
+            if (action in self.actions) return self.name
+            val devs = _devices.value.filter { it.connected && action in it.actions }
+            if (devs.isEmpty()) return null
+            if (kind != null) devs.firstOrNull { it.kind == kind }?.let { return it.name }
+            return workflowDevice("", action)
+        }
+        override suspend fun run(a: PlannedAction) = act(a)
+        override fun placesAsked(text: String) = if (webOn) this@Supervisor.placesAsked(text) else null
+        override suspend fun tellAsked(text: String) = this@Supervisor.tellAsked(text)
+    })
     /**
      * The edit popup before anything goes to OpenStreetMap (owner: "a popup with all the typed data so I can edit it one
      * more time before pressing send"): the owner's version, or null = not sent. No screen = never sent.
@@ -689,6 +707,8 @@ class Supervisor(
         // Partly Jav's own words: dropped when nothing else was said, else the model is told (unless the wake word was heard).
         val echo = if ((u.source == "live" || u.source == "transcript") && !heardWake(u.audioStart, u.audioEnd)) partEcho(u.text) else null
         if (echo?.drop == true) { log(LogLevel.INFO, "ignored own voice (repeats \"${echo.run}\"): \"${u.text}\""); return }
+        // Fast simple tasks (owner): one of the known phrasings, answered without the model (works with none loaded).
+        if (fastTask(u)) return
         // No model chosen (owner): one short reply per conversation, nothing else.
         if (config.model.kind == "none") {
             val id = nextTurnId++; u.turnId = id
@@ -753,6 +773,7 @@ class Supervisor(
         }
         heardOnNow = u.deviceId
         heardTextNow = text
+        placesGuarded = null
         var d: Decision = guard(first, heard = text, heardOn = u.deviceId)
         lastActivity = clock()
         // "What should I tell it?" was asked: these words are the message (they need no name).
@@ -893,6 +914,49 @@ class Supervisor(
             runCatching { session()?.end() }
             log(LogLevel.DEBUG, "conversation done: ended the session")
         }
+    }
+
+    /**
+     * A fast simple task (FastTasks): the whole request is one of its phrasings and that category is switched on. Only
+     * for the owner talking to Jav (typed, a wake word, or an open conversation); the live text waits for the transcript.
+     */
+    private suspend fun fastTask(u: Utterance): Boolean {
+        if (FastTasks.CATEGORIES.none { fastOn(it.id) } || u.attachments.isNotEmpty()) return false
+        if (u.source == "schedule" || u.source == "recap" || u.source == "job") return false
+        val addressed = u.source == "peer" || u.source == "manual" || u.sessionId != null || heardWake(u.audioStart, u.audioEnd)
+        if (!addressed) return false
+        var text = u.text
+        if (fast.category(text)?.let(::fastOn) != true) return false
+        if (u.source == "live") {
+            val f = withTimeoutOrNull(15_000) { u.final.await() } ?: return false
+            if (f.isBlank() || fast.category(f)?.let(::fastOn) != true) return false
+            text = f; u.heard = f
+        }
+        refreshDevices(force = false)
+        heardOnNow = u.deviceId; heardTextNow = text
+        val t0 = clock()
+        val id = nextTurnId++; u.turnId = id
+        record(Turn(id, u.sessionId, text, u.source, "acting", startedAt = t0, from = u.from))
+        _activeTurn.value = id; _state.value = "acting"
+        val ans = try { fast.answer(text, ::fastOn) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            log(LogLevel.WARN, "fast task failed: ${e.message}"); null }
+        if (ans == null) {   // no device for it after all: the model takes it
+            _turns.update { l -> l.filter { it.id != id } }; _state.value = "idle"; u.turnId = 0L
+            return false
+        }
+        val steps = ans.steps + Step(ans.steps.size + 1, "fast: ${ans.category}", ans.say)
+        val outcomes = ans.steps.flatMap { it.outcomes }
+        val d = Decision(addressed = true, reasoning = "fast simple task: ${ans.category}", intent = ans.category, say = ans.say,
+            actions = ans.steps.flatMap { it.actions }, then = "listen")
+        update(id) { it.copy(status = "done", decision = d, outcomes = outcomes, rounds = steps.size, steps = steps, totalMs = clock() - t0,
+            suggestions = suggestionsFor(d, outcomes, steps)) }
+        say(u.sessionId, ans.say)
+        addHistory(Msg("user", "Transcript: \"$text\""), Msg("assistant", compact(d)))
+        if (d.actions.isNotEmpty()) recentActions = (recentActions + d.actions.map { Done(it, text, clock()) }).takeLast(12)
+        lastExchangeAt = clock(); lastActivity = clock()
+        _state.value = "idle"
+        log(LogLevel.INFO, "fast answer (${ans.category}) in ${clock() - t0} ms: \"${ans.say.lineSequence().first()}\"")
+        return true
     }
 
     private class Attempt(val decision: Decision?, val raw: String, val r: LlmResult?, val error: String?, val sent: Msg? = null) {
@@ -2779,12 +2843,12 @@ class Supervisor(
             if (known != null) {
                 log(LogLevel.WARN, "about the place \"${known.name}\" → places.info")
                 d = d.copy(actions = listOf(PlannedAction(self.name, "places.info", buildJsonObject { put("name", JsonPrimitive(known.name)) })), then = "continue", possible = true)
-            } else if (NEARBY_ASK.containsMatchIn(heard) && d.actions.any { it.action == "web.search" || it.action == "browser.open" }) {
-                val q = Places.term(heard.replace(NEARBY_ASK, " "))
-                log(LogLevel.WARN, "nearby by web search → places.search \"$q\"")
-                d = d.copy(actions = listOf(PlannedAction(self.name, "places.search", buildJsonObject {
-                    put("query", JsonPrimitive(q)); put("near", JsonPrimitive(""))
-                    if (OPEN_NOW.containsMatchIn(heard)) put("open", JsonPrimitive("true")) })), then = "continue")
+            } else if (heard != placesGuarded) placesAsked(heard)?.let { a ->
+                placesGuarded = heard   // once per request: the next steps answer from what it found
+                // Whatever was planned (owner: "it fails to do lookups or anything map related": the 4B planned a
+                // screenshot or a web search, and said "Found a few places near you" with nothing found).
+                log(LogLevel.WARN, "places asked (planned: ${d.actions.joinToString { it.action }.ifEmpty { "nothing" }}) → ${a.action} ${a.args}")
+                d = d.copy(actions = listOf(a), then = "continue", possible = true, say = "")
             }
         }
         // "Close all my windows" (owner: list the visible ones, then close them): window.close takes an app or title, and
@@ -3225,8 +3289,40 @@ class Supervisor(
     private val SEND_ACTIONS = setOf("email.send", "email.reply", "message.send")
     /** "Tell me more about La Paul Pizza" (the place pills send it). */
     private val MORE_ABOUT = Regex("""^\W*(?:jav\W+)?(?:tell me (?:more )?about|more about|what about|info(?:rmation)? (?:about|on)|details (?:about|of|on))\s+(.+)$""", RegexOption.IGNORE_CASE)
-    private val NEARBY_ASK = Regex("""\b(near\s*(by|me|here)|around (me|here)|close to me|closest|nearest|in my area|walking distance)\b""", RegexOption.IGNORE_CASE)
-    private val OPEN_NOW = Regex("""\b(open now|(that|which) are open|currently open|still open|open right now)\b""", RegexOption.IGNORE_CASE)
+    /**
+     * A question about places, as the map search to run: "pizza places nearby", "which pharmacies are open near me",
+     * "restaurants near this location", "find me the address of the Polytechnic University", "is La Pronto open?".
+     */
+    @Volatile private var placesGuarded: String? = null
+    internal fun placesAsked(heard: String): PlannedAction? {
+        val t = heard.trim().trimEnd('.', '?', '!')
+        if (NOT_PLACES.containsMatchIn(t)) return null
+        fun search(q: String, near: String = "") = PlannedAction(self.name, "places.search", buildJsonObject {
+            put("query", JsonPrimitive(q)); put("near", JsonPrimitive(near))
+            if (OPEN_NOW.containsMatchIn(t)) put("open", JsonPrimitive("true")) })
+        ADDRESS_OF.find(t)?.let { m -> return search(m.groupValues[1].trim()) }
+        IS_OPEN.find(t)?.let { m -> val n = m.groupValues[1].trim().removePrefix("the ").trim()
+            // A place's name (names are written with capitals: "Is La Pronto open?"), not "is the door / it open".
+            if (n.split(' ').size <= 6 && n.any { it.isUpperCase() || it.isDigit() } && !Regex("""\b(it|that|this|the (door|window|file|app|browser)|my)\b""", RegexOption.IGNORE_CASE).matches(n))
+                return PlannedAction(self.name, "places.info", buildJsonObject { put("name", JsonPrimitive(n)) }) }
+        val near = NEAR_PLACE.find(t)?.groupValues?.get(1)?.trim()?.takeUnless { NEAR_SELF.matches(it) }.orEmpty()
+        if (NEARBY_ASK.containsMatchIn(t) || near.isNotEmpty() || PLACE_KINDS.containsMatchIn(t) && FIND_WORDS.containsMatchIn(t)) {
+            val q = Places.term(t.replace(NEARBY_ASK, " ").let { if (near.isNotEmpty()) it.replace(near, " ") else it }
+                .replace(FIND_WORDS, " ").replace(Regex("""\b(jav|javy|you device|yo|hey|please|now|for|this location|my location|locations?)\b""", RegexOption.IGNORE_CASE), " "))
+            if (q.isNotBlank()) return search(q, near)
+        }
+        return null
+    }
+    // Not about places on a map: recipes, files, pictures, the web, email addresses…
+    private val NOT_PLACES = Regex("""\b(recipes?|files?|folders?|pictures?|images?|photos?|videos?|wallpapers?|web|online|wikipedia|google|youtube|history of|how (to|do|does|did)|why|email address|ip address|mac address|web ?site|url|link|song|music|playlist|app|apps|workflows?|voice notes?|recordings?|tasks?|events?|contacts?)\b""", RegexOption.IGNORE_CASE)
+    private val ADDRESS_OF = Regex("""\b(?:the )?(?:address|location|directions?|way) (?:of|for|to)\s+(?:the\s+)?(.{3,80})$""", RegexOption.IGNORE_CASE)
+    private val IS_OPEN = Regex("""^\W*(?:jav\W+)?(?:is|are)\s+(.{2,60}?)\s+(?:still\s+|currently\s+)?open(?:\s+(?:now|today|right now|at the moment))?$""", RegexOption.IGNORE_CASE)
+    private val NEAR_PLACE = Regex("""\bnear\s+(?:the\s+)?([^,]{3,60}?)$""", RegexOption.IGNORE_CASE)
+    private val NEAR_SELF = Regex("""(?i)(me|here|us|by|this (location|place)|my (location|place|house|home)|where i am)""")
+    private val FIND_WORDS = Regex("""\b(find( me)?|look(ing)? for|search( for)?|show me|what are( the)?|which|where are( the)?|where can i (find|get|eat)|any|list)\b""", RegexOption.IGNORE_CASE)
+    private val PLACE_KINDS = Regex("""\b(places?|restaurants?|caf(e|é)s?|coffee shops?|bars?|pubs?|shops?|stores?|pharmac(y|ies)|hotels?|pizzerias?|pizza|supermarkets?|groceries|banks?|atms?|parks?|museums?|(gas|petrol|fuel) stations?|hospitals?|clinics?|dentists?|bakery|bakeries|gyms?|cinemas?|parking|bus stops?|train stations?|libraries|library|post offices?|schools?|universit(y|ies)|kebab|burgers?|sushi|food)\b""", RegexOption.IGNORE_CASE)
+    private val NEARBY_ASK = Regex("""\b(near\s*(by|me|here|us)|near (this|my) (location|place)|around (me|here)|close to me|closest|nearest|in my area|walking distance)\b""", RegexOption.IGNORE_CASE)
+    private val OPEN_NOW = Regex("""\b(open now|(that|which) are open|are open|currently open|still open|open right now|open (near|around|nearby|close))\b""", RegexOption.IGNORE_CASE)
     /** Outcome keys for the apps only (pictures, sites, values to copy, the weather icon, the map), never the model's. */
     private val UI_ONLY = setOf("images", "sites", "copy", "weather", "places")
     /** Under texts and chat messages Jav sends (owner; Settings → Advanced → Signatures). */

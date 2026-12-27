@@ -458,3 +458,16 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   filesystem.read / picture.look of an attachment are served from this device (`readLocal`).
 - email.delete / message.delete (owner: "make it no by default"): off in Jav-DCM's levels, need delete words (DELETE_WORDS).
 - weather.get puts `weather` (WMO code, day / night, temperature) in the outcome: Javy draws the sky icon.
+- **Places, any plan** (owner: "it fails to do lookups or anything map related": the 4B planned screenshot.save and said "Found a
+  few places near you" with nothing found): `placesAsked` turns any places question (nearby / near X / address of / "is X open" /
+  find + a kind of place; not recipes, files, the web…) into places.search / places.info whatever was planned, once per request.
+- **Fast simple tasks** (owner, 2026-12-27: "super-fast question map … work without a model loaded … template answers … a few
+  variations … run actions and save the result of each … then do something with that"): `FastTasks.kt`. A request that is
+  *entirely* one of the English phrasings (after the name, "please", "on the phone" which picks the device) of a switched-on
+  category is answered before the model (`fastTask` in handle, also with no model): its actions go through `act` (levels, Ask
+  popups, jobs), the answer is a random template filled from the results; chains like check email = viewemails unread → email.read
+  for each (title + text in numbered step labels, the count said). Only typed, after a wake word or in an open conversation; live
+  text waits for the transcript. Categories (`FastTasks.CATEGORIES`): time, places, calc, weather, filesearch, fileopen, sendemail,
+  checkemail, sendmessage, checksms, sendsms, call, recordstart / status / stop, transcribe, tell, lock, sleep, poweroff, usage, url,
+  clipboard, music, openapp, screenshot. `BrainConfig.fastTasks` (id → on); missing = `Supervisor.fastDefault` (the host: Javy on
+  phones and low-end PCs). No device for it → the model. FastTasksTest.
