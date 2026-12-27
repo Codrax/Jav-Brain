@@ -361,3 +361,14 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   `awayMinutes` (`ownerReturned`, from `lastInput`) with some waiting: the PC gets a turn of source "recap" (said, Javy on
   screen); a host with `recapNotify` (Javy's phone: BrainHolder.recapNotify) gets one summary notification instead.
   `recapOnReturn` switches it off. NotificationsTest.
+- **Email attachments** (owner: "tell me how many attached files it has … ask what the attachments are … save them … attach
+  'file' to the email I am sending"): email.read gives attachmentCount + name / type / size (the hint: say the count);
+  `email.attachments` lists them; `email.saveattachments {email, name?, to?}` gets the files (base64) and `saveAttachments`
+  writes them with filesystem.create (base64) on the device the owner is on, ~/Downloads by default, never over a file
+  ("a (2).pdf"); the model sees the paths only. A "Save all N" / "Save attachment" pill under an email with files.
+  email.send / reply `attach`: names or paths, found (filesystem.search) and read (filesystem.read) on the owner's device,
+  sent as `files`; the confirm popup lists them ("Attached: …").
+- **Download addresses** (owner: "failed … downloading a minecraft server jar": mcjars.com's button had no file name, so no
+  "Download links", and the 4B guessed purpurmc.org paths, 404 twice): `fileLinks` also takes /download paths, `download`
+  attributes and "Download" buttons; download.start to an address no web.read / web.search showed (`seenLinks`) and the owner
+  didn't say fails with "never guess one: web.read the download page" (`UNSEEN`).

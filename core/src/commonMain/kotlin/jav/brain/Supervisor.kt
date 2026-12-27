@@ -895,7 +895,13 @@ class Supervisor(
                 }
             }
         }
+        if (a.action == "email.send" || a.action == "email.reply") s("attach").takeIf { it.isNotEmpty() && it.lowercase() !in setOf("none", "no", "false") }?.let { at ->
+            val (files, err) = attachFiles(at)
+            if (err != null) return no(err)
+            if (files != null) args = JsonObject(args - "attach" + ("files" to files))
+        }
         val fixed = a.copy(args = args)
+        val attached = (fixed.args["files"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull { jstr((it as? JsonObject)?.get("name")) }
         val ask = confirmSend ?: return no("sending needs the owner's OK on a screen, and this Jav has none")
         fun f(k: String) = (fixed.args[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val text = when (a.action) {
@@ -905,12 +911,78 @@ class Supervisor(
             else -> "Send this message to ${f("chat")}" + (f("account").takeIf { it.isNotEmpty() }?.let { " (from $it)" } ?: "") + "?\n\n${f("text")}"
         }
         log(LogLevel.INFO, "${a.action}: asking the owner")
-        val ok = try { ask(a.action, text) } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
+        val ok = try { ask(a.action, text + if (attached.isEmpty()) "" else "\n\nAttached: " + attached.joinToString()) } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
         if (!ok) return a to ActionOutcome(a.device, a.action, false, error = "the owner didn't confirm it: not sent")
         return fixed.copy(args = JsonObject(fixed.args + (CONFIRMED to kotlinx.serialization.json.JsonPrimitive(true)))) to null
     }
 
     private suspend fun sendConfirmed(a: PlannedAction): ActionOutcome = act(a)
+
+    private fun jstr(e: kotlinx.serialization.json.JsonElement?) = (e as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+
+    /**
+     * email.saveattachments (owner: "pill buttons to save all and I can also ask it to save all the attachments"): the email
+     * module hands the files over (base64); they're written with filesystem.create on the device the owner is on, in
+     * ~/Downloads unless a folder was named, never over a file ("name (2).pdf"). The model only sees the paths.
+     */
+    private suspend fun saveAttachments(g: DeviceGateway, r: ActionOutcome, a: PlannedAction): ActionOutcome {
+        val files = (r.data?.get("files") as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val target = workflowDevice("", "filesystem.create")
+        val dev = _devices.value.firstOrNull { it.name.equals(target, true) && it.connected && "filesystem.create" in it.actions }
+            ?: return ActionOutcome(r.device, a.action, false, error = "no device to save them on (filesystem.create)")
+        val folder = jstr(a.args["to"])?.trim()?.trimEnd('/')?.ifEmpty { null } ?: "~/Downloads"
+        val saved = mutableListOf<String>(); val failed = mutableListOf<String>()
+        for (f in files) {
+            val name = (jstr(f["name"]) ?: "attachment").replace(Regex("""[/\\:*?"<>|\u0000-\u001f]"""), "_").trim().ifEmpty { "attachment" }
+            val stem = name.substringBeforeLast('.', name); val ext = name.substringAfterLast('.', "").let { if (it.isEmpty() || it == name) "" else ".$it" }
+            var done = false
+            for (i in 1..20) {
+                val path = "$folder/" + if (i == 1) name else "$stem ($i)$ext"
+                val o = g.control(dev.uuid, "filesystem.create", buildJsonObject {
+                    put("path", kotlinx.serialization.json.JsonPrimitive(path)); put("base64", f["base64"] ?: kotlinx.serialization.json.JsonPrimitive("")) })
+                if (o.ok) { saved += jstr(o.data?.get("path")) ?: path; done = true; break }
+                if (o.error?.contains("already exists") != true) { failed += "$name: ${o.error}"; done = true; break }
+            }
+            if (!done) failed += "$name: too many files with that name"
+        }
+        log(LogLevel.INFO, "attachments: ${saved.size} saved on ${dev.name}" + if (failed.isEmpty()) "" else ", failed: $failed")
+        return ActionOutcome(dev.name, a.action, saved.isNotEmpty(), buildJsonObject {
+            put("saved", kotlinx.serialization.json.JsonPrimitive(saved.joinToString("\n")))
+            put("folder", kotlinx.serialization.json.JsonPrimitive(saved.firstOrNull()?.substringBeforeLast('/') ?: folder))
+            if (failed.isNotEmpty()) put("failed", kotlinx.serialization.json.JsonPrimitive(failed.joinToString("; ")))
+        }, error = if (saved.isEmpty()) failed.joinToString("; ").ifEmpty { "nothing to save" } else null)
+    }
+
+    /**
+     * "Attach the report" (owner: attach "file" to the email I am sending): each name or path in [attach] is found on the
+     * device the owner is on (a path, else filesystem.search for the name) and read (filesystem.read); the files go to the
+     * email module as `files: [{name, base64}]`. Returns them with their names, or an error to tell the owner.
+     */
+    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+    private suspend fun attachFiles(attach: String): Pair<kotlinx.serialization.json.JsonArray?, String?> {
+        val items = attach.split(Regex("""\s*(?:,|;|\band\b)\s*""")).map { it.trim().trim('"', '\'') }.filter { it.isNotEmpty() }
+        if (items.isEmpty()) return null to null
+        val g = gateway() ?: return null to "no devices reachable to read the files from"
+        refreshDevices(force = false)
+        val target = workflowDevice("", "filesystem.read")
+        val dev = _devices.value.firstOrNull { it.name.equals(target, true) && it.connected && "filesystem.read" in it.actions }
+            ?: return null to "no device here can read files (filesystem.read)"
+        val out = mutableListOf<kotlinx.serialization.json.JsonElement>()
+        for (item in items) {
+            var path = item
+            if ('/' !in item && !item.startsWith("~")) {
+                if ("filesystem.search" !in dev.actions) return null to "can't look for \"$item\" on ${dev.name}: give its folder"
+                val found = g.control(dev.uuid, "filesystem.search", buildJsonObject { put("query", kotlinx.serialization.json.JsonPrimitive(item)) })
+                val hits = (found.data?.get("files") as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull { jstr((it as? JsonObject)?.get("path")) }
+                path = hits.firstOrNull() ?: return null to "no file called \"$item\" on ${dev.name}"
+            }
+            val r = g.control(dev.uuid, "filesystem.read", buildJsonObject { put("path", kotlinx.serialization.json.JsonPrimitive(path)); put("maxBytes", kotlinx.serialization.json.JsonPrimitive(20 shl 20)) })
+            if (!r.ok) return null to "couldn't read $path on ${dev.name}: ${r.error}"
+            val b64 = jstr(r.data?.get("base64")) ?: kotlin.io.encoding.Base64.encode((jstr(r.data?.get("text")) ?: "").encodeToByteArray())
+            out += buildJsonObject { put("name", kotlinx.serialization.json.JsonPrimitive(path.substringAfterLast('/'))); put("path", kotlinx.serialization.json.JsonPrimitive(jstr(r.data?.get("path")) ?: path)); put("base64", kotlinx.serialization.json.JsonPrimitive(b64)) }
+        }
+        return kotlinx.serialization.json.JsonArray(out) to null
+    }
 
     /** (name, email) of the contacts matching [who] on every device that has contacts; null = none reachable. */
     private suspend fun contactEmails(who: String): List<Pair<String, String>>? {
@@ -941,7 +1013,10 @@ class Supervisor(
      * A device with no screen (the CalDAV / email / Matrix servers) answers an "ask" action with "CONFIRM: <what>":
      * the owner is asked on this Jav's screen and, on their OK, it's sent again with `_confirmed`.
      */
-    private suspend fun act(a: PlannedAction): ActionOutcome {
+    private suspend fun act(a: PlannedAction): ActionOutcome =
+        actInner(a).also { if (it.ok && (a.action == "web.read" || a.action == "web.search")) noteLinks(it) }
+
+    private suspend fun actInner(a: PlannedAction): ActionOutcome {
         val out = actOnce(a)
         val what = out.error?.takeIf { !out.ok && it.startsWith("CONFIRM: ") && CONFIRMED !in a.args }?.removePrefix("CONFIRM: ") ?: return out
         val ask = confirmSend ?: return out.copy(error = "\"${a.action}\" needs the owner's OK on a screen, and this Jav has none")
@@ -1110,6 +1185,8 @@ class Supervisor(
         val g = gateway() ?: return ActionOutcome(a.device, a.action, false, error = "no proxy configured")
         val dev = _devices.value.firstOrNull { it.name.equals(a.device, true) } ?: _devices.value.firstOrNull { it.uuid == a.device }
             ?: return ActionOutcome(a.device, a.action, false, error = "unknown device").also { log(LogLevel.WARN, "unknown device ${a.device}") }
+        if (a.args[UNSEEN] != null) return ActionOutcome(dev.name, a.action, false, error = "that address isn't on any page or search result read in this conversation " +
+            "(never guess one): web.read the download page and use one of its \"Download links\" exactly")
         if (a.action == "filesystem.download") pictureLinks(a.args)?.let { links -> return savePictures(g, dev, a, links) }
         // "Save those pictures" through download.start (filesystem.download is hidden now): each one saved whole.
         if (a.action == "download.start") pictureLinks(a.args)?.let { links ->
@@ -1123,6 +1200,7 @@ class Supervisor(
             ActionOutcome(dev.name, a.action, false, error = e.message)
         }.copy(device = dev.name)
         log(if (r.ok) LogLevel.INFO else LogLevel.WARN, "${dev.name}: ${a.action}(${a.args}) → ${if (r.ok) "ok" else r.error}")
+        if (r.ok && a.action == "email.saveattachments") return saveAttachments(g, r, a)
         if (r.ok && a.action == "download.start") startDownloadJob(dev, r)
         if (r.ok && a.action == "download.status") showJobs(_jobs.value.filter { it.device == dev.name }.map { it.key })
         if (a.action == "workflows.create" && !r.ok && r.error?.contains("already a workflow") == true)
@@ -1676,6 +1754,12 @@ class Supervisor(
 
     /** The pictures of the last web search (the model saves them by "pictures" / "picture:N", never by link). */
     @Volatile private var lastPictures: List<WebSearch.ImageHit> = emptyList()
+    /** Every address web.read / web.search showed the model (the download.start check), newest 3000. */
+    private val seenLinks = object : LinkedHashSet<String>() {}
+    private fun noteLinks(o: ActionOutcome) {
+        val found = Regex("""https?://[^\s"'<>;,)\\]+""").findAll(o.data?.toString().orEmpty()).map { it.value.trimEnd('.', '/') }.toList()
+        synchronized(seenLinks) { seenLinks.addAll(found); while (seenLinks.size > 3000) seenLinks.remove(seenLinks.first()) }
+    }
 
     /** filesystem.download's url = "pictures" / "images" / "picture:N" → the full-size links; null = an ordinary link. */
     private fun pictureLinks(args: JsonObject): List<String>? {
@@ -1980,6 +2064,19 @@ class Supervisor(
             }
             if (swapped != d.actions) d = d.copy(actions = swapped, then = "continue")
         }
+        // Made-up file addresses (owner: "it embarrassingly failed … downloading a minecraft server jar": the 4B guessed
+        // purpurmc.org paths, 404 twice): a download.start address must come from a page or search it read, or the owner.
+        run {
+            val said = (heard.orEmpty() + " " + lastRequest).lowercase()
+            val fixed = d.actions.map { a ->
+                val url = (a.args["url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (a.action == "download.start" && url.startsWith("http") && url.trimEnd('/') !in seenLinks && url.lowercase().trimEnd('/') !in said &&
+                    lastPictures.none { it.full == url || it.thumb == url })
+                    a.copy(args = JsonObject(a.args + (UNSEEN to kotlinx.serialization.json.JsonPrimitive(true)))).also { log(LogLevel.WARN, "download.start $url: not on any page read") }
+                else a
+            }
+            if (fixed != d.actions) d = d.copy(actions = fixed)
+        }
         // "Save those pictures": the last search's pictures, not whatever link the model copied (it saved Google's page).
         // With no search yet, savePictures says so (the 2B made up an unsplash link).
         if (heard != null && PICTURE_WORD.containsMatchIn(heard)) {
@@ -2212,6 +2309,7 @@ class Supervisor(
     private val YOUR_NAME = Regex("""\b(what'?s|what is|tell me) your name\b|\bwho are you\b|\bwhat are you called\b""", RegexOption.IGNORE_CASE)
     private val MY_NAME = Regex("""\b(my name is|my name's|i'?m called|i am called)\s+([\p{Lu}][\p{L}'-]*(?:\s+[\p{Lu}][\p{L}'-]*)?)""", RegexOption.IGNORE_CASE)
     /** filesystem actions whose result "path" is worth a pill (what was made, saved or listed). */
+    private val UNSEEN = "_unseen"
     private val OPENS_PATH = setOf("filesystem.create", "filesystem.append", "filesystem.download", "filesystem.list", "filesystem.mkdir", "filesystem.move", "filesystem.stat")
     private val OWN_NAME = Regex("""\b(jav|javy|jarvis|jane|janet|janette|jeanette|you ?device|you ?dev+y|jamey|jamy|jamie|jay)\b""", RegexOption.IGNORE_CASE)
     private val NAMES = setOf("jav", "javy", "jarvis", "janette", "jane", "janet", "jeanette", "youdevy", "devvy", "jamey", "jamy", "jamie", "jay", "hey", "yo")
@@ -2416,6 +2514,15 @@ class Supervisor(
                     str((f as? JsonObject)?.get("path"))?.let { file(o.device, it) } }
                 o.action.startsWith("filesystem.") && o.action in OPENS_PATH && canOpen(o.device) -> str(data["path"])?.let { file(o.device, it) }
                 o.action == "random.generate" && canOpen(o.device) -> str(data["path"])?.let { file(o.device, it) }
+                o.action == "email.saveattachments" && canOpen(o.device) -> str(data["folder"])?.let { file(o.device, it) }
+                // "Save all" (owner: pill buttons to save the attachments of the email it read).
+                (o.action == "email.read" || o.action == "email.attachments") && ((str(data["attachmentCount"]) ?: str(data["count"]))?.toIntOrNull() ?: 0) > 0 -> {
+                    val id = str((data["email"] as? JsonObject)?.get("id")) ?: str(data["id"])
+                    val n = (str(data["attachmentCount"]) ?: str(data["count"]))?.toIntOrNull() ?: 0
+                    if (id != null && links.none { it.action == "email.saveattachments" })
+                        links += Suggestion(if (n > 1) "Save all $n" else "Save attachment", "action", device = o.device, action = "email.saveattachments",
+                            args = buildJsonObject { put("email", kotlinx.serialization.json.JsonPrimitive(id)) })
+                }
                 o.action == "web.search" -> (data["sites"] as? kotlinx.serialization.json.JsonArray)?.forEach { e ->
                     ((e as? JsonObject)?.let { str(it["url"]) } ?: str(e))?.let(::site) }
             }

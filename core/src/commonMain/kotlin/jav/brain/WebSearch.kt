@@ -253,9 +253,23 @@ class WebSearch(private val config: () -> BrainConfig) {
         }
         val plain = html.replace("&quot;", "\"").replace("&#34;", "\"").replace("&amp;", "&").replace("\\/", "/")
         val inCode = FILE_URL.findAll(plain).map { it.value }
-        return (hrefs + inCode).filter { it.startsWith("http") }.distinct().take(8).toList()
+        // Download buttons whose address has no file name (owner: the Purpur server jar: mcjars.com's button is
+        // api.purpurmc.org/v2/purpur/26.4.1/2669/download): a /download path, a `download` attribute, or "Download" as its text.
+        val buttons = ANCHOR.findAll(html).mapNotNull { m ->
+            val tag = m.groupValues[1]
+            val href = ATTR.findAll(tag).firstOrNull { it.groupValues[1].equals("href", true) }?.let { it.groupValues[2].ifEmpty { it.groupValues[3] } } ?: return@mapNotNull null
+            val label = m.groupValues[2].replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+            val path = href.substringBefore('?').substringBefore('#').trimEnd('/')
+            val looks = Regex("""(?i)/(download|dl|get)$|/download/(latest|file|direct)$""").containsMatchIn(path) ||
+                Regex("""(?i)\sdownload(\s|=|$)""").containsMatchIn(" " + tag.substringAfter(' ')) ||
+                (Regex("""(?i)^(download|get|direct download)\b""").containsMatchIn(label) && label.length < 60 && !Regex("(?i)utm_|/downloads?$").containsMatchIn(href))
+            if (!looks || href.startsWith("#") || href.startsWith("javascript:")) null
+            else runCatching { java.net.URI(base).resolve(href.replace("&amp;", "&")).toString() }.getOrNull()?.takeIf { it.substringBefore('#') != base.substringBefore('#') }
+        }
+        return (hrefs + inCode + buttons).filter { it.startsWith("http") }.distinct().take(8).toList()
     }
 
+    private val ANCHOR = Regex("""<a\b([^>]*)>(.{0,400}?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val IMG_TAG = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val ATTR = Regex("""([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
     private val OG_IMAGE = Regex("""<meta[^>]+(?:property|name)\s*=\s*["'](?:og:image|twitter:image)(?::src)?["'][^>]*>""", RegexOption.IGNORE_CASE)

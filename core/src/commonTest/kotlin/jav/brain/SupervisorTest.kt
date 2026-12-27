@@ -1063,8 +1063,64 @@ class SendChatTest {
             { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, object : OutputSink { override suspend fun emit(d: OutputDirective) {} },
             { System.currentTimeMillis() }, { "now" }).also { it.confirmSend = { _, _ -> true }; it.start() }
         b.onEvent(BrainEvent("transcript", "s", text = "Jav, send a message to Ana saying see you at 6"))
-        runBlocking { withTimeout(5_000) { while (b.turns.value.isEmpty() || b.turns.value.any { it.status in setOf("thinking", "acting") }) delay(10) } }
+        runBlocking { withTimeout(5_000) { while (b.turns.value.none { it.status == "done" }) delay(10) } }
         assertTrue(gw.calls.single().startsWith("message.send"), gw.calls.toString())
         assertTrue("Ana" in gw.calls.single() && "see you at 6" in gw.calls.single().lowercase())
+    }
+
+    // Owner: "if an email has attachments it should tell me … pill buttons to save all … attach 'file' to the email".
+    private class MailGw : DeviceGateway {
+        val calls = mutableListOf<String>()
+        override suspend fun devices() = listOf(
+            DeviceInfo("m", "email", "email", true, listOf("email"), listOf("email.read", "email.send", "email.saveattachments")),
+            DeviceInfo("pc", "desktop", "computer", true, listOf("filesystem", "launch"), listOf("filesystem.create", "filesystem.read", "filesystem.search", "launch.open")))
+        val made = mutableSetOf("~/Downloads/a.pdf")
+        override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+            calls += "$action $args"
+            fun s(k: String) = (args[k] as? JsonPrimitive)?.content.orEmpty()
+            return when (action) {
+                "email.read" -> ActionOutcome("", action, true, buildJsonObject {
+                    put("email", buildJsonObject { put("id", JsonPrimitive("work:7")); put("subject", JsonPrimitive("Report")) })
+                    put("attachmentCount", JsonPrimitive(2)) })
+                "email.saveattachments" -> ActionOutcome("", action, true, buildJsonObject {
+                    put("files", kotlinx.serialization.json.JsonArray(listOf("a.pdf", "b.png").map { n -> buildJsonObject { put("name", JsonPrimitive(n)); put("base64", JsonPrimitive("AAEC")) } })) })
+                "filesystem.create" -> if (made.add(s("path"))) ActionOutcome("", action, true, buildJsonObject { put("path", JsonPrimitive(s("path"))) })
+                    else ActionOutcome("", action, false, error = "already exists: ${s("path")}")
+                "filesystem.search" -> ActionOutcome("", action, true, buildJsonObject { put("files", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject { put("path", JsonPrimitive("/home/o/Documents/cv.pdf")) }))) })
+                "filesystem.read" -> ActionOutcome("", action, true, buildJsonObject { put("path", JsonPrimitive(s("path"))); put("base64", JsonPrimitive("JVBE")) })
+                else -> ActionOutcome("", action, true, buildJsonObject { put("sent", JsonPrimitive(true)) })
+            }
+        }
+    }
+    private fun mailBrain(gw: MailGw, first: String, asked: MutableList<String> = mutableListOf()): Supervisor {
+        var n = 0
+        return Supervisor(BrainConfig(deviceId = "desktop"), FakeLlm { if (n++ == 0) first else """{"addressed": true, "say": "Done.", "actions": [], "then": "listen"}""" },
+            { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, object : OutputSink { override suspend fun emit(d: OutputDirective) {} },
+            { System.currentTimeMillis() }, { "now" }).also { b -> b.confirmSend = { _, t -> asked += t; true }; b.start() }
+    }
+    private fun Supervisor.waitDone() = runBlocking { withTimeout(5_000) { while (turns.value.none { it.status == "done" }) delay(10) } }
+
+    @Test fun saveAllAttachments() {
+        val gw = MailGw()
+        val b = mailBrain(gw, """{"addressed": true, "say": "Reading it.", "actions": [{"device": "email", "action": "email.read", "args": {"email": "report"}}], "then": "continue"}""")
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, read the report email"))
+        b.waitDone()
+        val pill = b.turns.value.first().suggestions.first { it.action == "email.saveattachments" }
+        assertEquals("Save all 2", pill.text)
+        val r = runBlocking { b.runSuggestion(pill) }!!
+        assertTrue(r.ok, r.error)
+        val saved = (r.data!!["saved"] as JsonPrimitive).content
+        assertEquals("~/Downloads/a (2).pdf\n~/Downloads/b.png", saved, "never over a file")
+        assertTrue(gw.calls.none { "base64" in it && it.startsWith("filesystem.create") && "a.pdf\"" in it && "(2)" !in it && it.indexOf("a.pdf") < 0 })
+    }
+
+    @Test fun attachAFile() {
+        val gw = MailGw(); val asked = mutableListOf<String>()
+        val b = mailBrain(gw, """{"addressed": true, "say": "Sending.", "actions": [{"device": "email", "action": "email.send", "args": {"to": "ana@example.org", "subject": "CV", "text": "Here's my CV", "attach": "cv.pdf"}}], "then": "continue"}""", asked)
+        b.onEvent(BrainEvent("transcript", "s", text = "Jav, email my CV to ana@example.org, attach cv.pdf"))
+        b.waitDone()
+        val sent = gw.calls.single { it.startsWith("email.send") }
+        assertTrue("\"files\"" in sent && "cv.pdf" in sent && "JVBE" in sent && "attach\"" !in sent, sent)
+        assertTrue("Attached: cv.pdf" in asked.single(), asked.toString())
     }
 }

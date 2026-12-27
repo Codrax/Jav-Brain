@@ -495,7 +495,7 @@ class WorkflowsTest {
         val llm = FakeLlm { if (n++ == 0) """{"addressed": true, "then": "continue", "say": "", "actions": [{"device": "codrut-desktop", "action": "download.start", "args": {"url": "https://x.org/cachyos.iso", "to": ""}}]}"""
             else """{"addressed": true, "then": "listen", "say": "Downloading it now.", "actions": []}""" }
         val b = brain(gw, llm)
-        b.start(); b.input("Jav, download the latest CachyOS ISO")
+        b.start(); b.input("Jav, download https://x.org/cachyos.iso")
         withTimeout(5_000) { while (b.turns.value.lastOrNull()?.status != "done") delay(10) }
         assertEquals(1, b.turns.value.last().jobs.size)
         withTimeout(10_000) { while (b.turns.value.none { it.source == "job" }) delay(20) }
