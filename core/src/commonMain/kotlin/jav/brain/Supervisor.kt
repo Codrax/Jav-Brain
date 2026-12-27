@@ -986,6 +986,8 @@ class Supervisor(
             if (err != null) return no(err)
             if (files != null) args = JsonObject(args - "attach" + ("files" to files))
         }
+        // The footer names the assistant (owner: "Email sent by [assistant name], Get your own Jav Assistant from …").
+        if (a.action == "email.send" || a.action == "email.reply") args = JsonObject(args + ("assistant" to JsonPrimitive(config.name.ifBlank { "Jav" })))
         val fixed = a.copy(args = args)
         return fixed to null
     }

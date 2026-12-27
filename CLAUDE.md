@@ -431,3 +431,5 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   workflow steps): an action planned on another device that the device talked on also has moves here, unless the words name a
   device kind or that device, its arguments hold a file that device returned (`pathsOn`, recording jobs), or it's media / volume
   (they follow what's playing). PreferHereTest.
+- email.send / reply carry `assistant` = `config.name` (else "Jav") for the email module's footer (owner: "Email sent by [assistant
+  name], Get your own Jav Assistant from https://go.codrutsoft.com/jav").
