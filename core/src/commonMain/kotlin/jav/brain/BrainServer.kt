@@ -48,6 +48,19 @@ class BrainServer(private val brain: Supervisor, private val deviceId: () -> Str
                 // The VPU connects here and keeps the socket open: its events in, session commands back out.
                 webSocket("/vpu") { vpuSocket(this) }
                 get("/health") { call.respondText("ok") }
+                // OpenStreetMap's sign-in comes back here (the browser, on this device): the code → a token (OsmEdit.signedIn).
+                get("/osm") {
+                    val code = call.request.queryParameters["code"]
+                    val err = call.request.queryParameters["error_description"] ?: call.request.queryParameters["error"]
+                    val msg = when {
+                        code.isNullOrBlank() -> "Not signed in: ${err ?: "OpenStreetMap sent no code"}."
+                        else -> runCatching { brain.osm.finishSignIn(code); "Signed in to OpenStreetMap. You can close this page and go back to Jav." }
+                            .getOrElse { "Not signed in: ${it.message}" }
+                    }
+                    val safe = msg.replace("&", "&amp;").replace("<", "&lt;")
+                    call.respondText("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Jav</title>" +
+                        "<body style='font:18px sans-serif;padding:2em;background:#16161d;color:#fff'><p>$safe</p></body>", io.ktor.http.ContentType.Text.Html)
+                }
                 get("/status") { if (authorized()) call.respond(brain.status(deviceId())) }
                 post("/brain/events") {
                     if (!authorized()) return@post

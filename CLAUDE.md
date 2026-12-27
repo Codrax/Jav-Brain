@@ -453,7 +453,7 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   Guards: "tell me more about X" with X just listed → places.info; nearby asks the model sent to web.search / browser → places.search.
 - **OpenStreetMap edits** (owner: a photo of the hours + name and address typed → "add it to OSM", "a popup … edit it … before
   pressing send"): `osm.add` (`OsmEdit.kt`, API 0.6: changeset, node, close) only after `confirmOsm` (Javy's editable popup) says
-  Send. Sign-in is OAuth2 PKCE (out-of-band code) with the owner's own app client ID (`osmClientId`, `osmToken`). Not tried live.
+  Send. Sign-in is OAuth2 PKCE with Jav's own OSM app (`OsmEdit.CLIENT_ID`, hard-coded for every Jav, owner), redirect http://127.0.0.1:7740/osm = the brain's `GET /osm`, which finishes it (`osmToken`). Not tried live.
 - **Attachments** (owner: the + button): `input(text, attachments)`; the model reads "Attached: …" with paths (`Turn.attachments`);
   filesystem.read / picture.look of an attachment are served from this device (`readLocal`).
 - email.delete / message.delete (owner: "make it no by default"): off in Jav-DCM's levels, need delete words (DELETE_WORDS).

@@ -115,9 +115,8 @@ data class BrainConfig(
     val signSms: Boolean = true,
     val signMessages: Boolean = true,
     val signEmail: Boolean = true,
-    /** OpenStreetMap editing (owner: "add OSM login features, so I can add POIs"): the owner's own OSM OAuth 2 application
-     *  (public, redirect urn:ietf:wg:oauth:2.0:oob, scopes read_prefs + write_api), and the token signing in gave. */
-    val osmClientId: String = "",
+    /** OpenStreetMap editing (owner: "add OSM login features, so I can add POIs"): the token signing in gave
+     *  (Jav's own OSM app, OsmEdit.CLIENT_ID). */
     val osmToken: String = "",
     val osmApi: String = "https://api.openstreetmap.org",
 )

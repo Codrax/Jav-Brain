@@ -61,7 +61,14 @@ class OsmEdit(private val config: () -> BrainConfig) {
         }.filterValues { it.isNotEmpty() }
     }
 
-    // ------------------------------------------------------------------ signing in (OAuth 2, PKCE, out of band)
+    // ------------------------------------------------------------------ signing in (OAuth 2, PKCE, loopback redirect)
+    // OpenStreetMap wants a redirect URI with a scheme (owner: "must specify a scheme"); http is allowed for 127.0.0.1, so
+    // the browser comes back to this brain's own API (`GET /osm`, BrainServer), which finishes the sign-in itself.
+
+    /** What to register as the app's redirect URI. */
+    val redirectUri get() = "http://127.0.0.1:${config().listenPort}/osm"
+    /** Tokens from finished sign-ins: the host saves them into the config (osmToken). */
+    val signedIn = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
 
     private val site get() = config().osmApi.trimEnd('/').replace("://api.", "://www.")
     private val api get() = config().osmApi.trimEnd('/')
@@ -69,10 +76,10 @@ class OsmEdit(private val config: () -> BrainConfig) {
 
     /** The page the owner signs in on (opened in the browser); they paste the code it shows into [finishSignIn]. */
     fun signInUrl(): String {
-        val id = config().osmClientId.trim().ifEmpty { throw IllegalStateException("set your OpenStreetMap application's client ID first") }
+        val id = CLIENT_ID
         val v = randomVerifier().also { verifier = it }
         return "$site/oauth2/authorize?response_type=code&client_id=${id.encodeURLParameter()}" +
-            "&redirect_uri=${OOB.encodeURLParameter()}&scope=${"read_prefs write_api".encodeURLParameter()}" +
+            "&redirect_uri=${redirectUri.encodeURLParameter()}&scope=${"read_prefs write_api".encodeURLParameter()}" +
             "&code_challenge=${challenge(v)}&code_challenge_method=S256"
     }
 
@@ -80,14 +87,16 @@ class OsmEdit(private val config: () -> BrainConfig) {
     suspend fun finishSignIn(code: String): String {
         val v = verifier ?: throw IllegalStateException("open the sign-in page first")
         val r = http.submitForm("$site/oauth2/token", parameters {
-            append("grant_type", "authorization_code"); append("code", code.trim()); append("redirect_uri", OOB)
-            append("client_id", config().osmClientId.trim()); append("code_verifier", v)
+            append("grant_type", "authorization_code"); append("code", code.trim().let { c -> Regex("[?&]code=([^&#]+)").find(c)?.groupValues?.get(1) ?: c }); append("redirect_uri", redirectUri)
+            append("client_id", CLIENT_ID); append("code_verifier", v)
         })
         val body = r.bodyAsText()
         if (r.status.value !in 200..299) throw IllegalStateException("OpenStreetMap refused the code (${r.status.value}): ${body.take(160)}")
         verifier = null
-        return (BrainJson.parseToJsonElement(body) as JsonObject)["access_token"]?.jsonPrimitive?.contentOrNull
+        val t = (BrainJson.parseToJsonElement(body) as JsonObject)["access_token"]?.jsonPrimitive?.contentOrNull
             ?: throw IllegalStateException("no token in OpenStreetMap's answer")
+        signedIn.tryEmit(t)
+        return t
     }
 
     /** The signed-in user's name, or null when the token doesn't work (any more). */
@@ -125,7 +134,9 @@ class OsmEdit(private val config: () -> BrainConfig) {
     }
 
     companion object {
-        private const val OOB = "urn:ietf:wg:oauth:2.0:oob"
+        /** Jav's OpenStreetMap OAuth 2 app (owner's, public: PKCE, no secret; "hard code it, it's for all clients"),
+         *  redirect http://127.0.0.1:7740/osm, scopes read_prefs + write_api. */
+        const val CLIENT_ID = "uZ8Ns7CBLcGL8WWM2YdYb5_XfBRWqsuNqQg5_Qvy9oI"
         private const val UA = "Jav/0.1 (local voice assistant)"
         private val KIND_KEYS = setOf("amenity", "shop", "tourism", "leisure", "healthcare", "office", "craft", "historic", "man_made", "public_transport")
 
