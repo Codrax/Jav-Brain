@@ -5,6 +5,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
@@ -96,12 +97,13 @@ class ConversationMemory(private val maxExchanges: () -> Int) {
             for (m in ex.drop(1)) {
                 if (m.role == "assistant") {
                     val o = runCatching { BrainJson.parseToJsonElement(m.content).jsonObject }.getOrNull() ?: continue
-                    if (o["addressed"]?.jsonPrimitive?.booleanOrNull == false) { addressed = false; continue }
-                    o["say"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { says += it }
+                    if ((o["addressed"] as? JsonPrimitive)?.booleanOrNull == false) { addressed = false; continue }
+                    (o["say"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { says += it }
                     runCatching { o["actions"]!!.jsonArray }.getOrNull()?.forEach { a ->
-                        val ao = a.jsonObject
-                        val args = (ao["args"] as? JsonObject)?.values?.joinToString(" ") { v -> v.jsonPrimitive.contentOrNull ?: v.toString() }.orEmpty()
-                        did += "${ao["device"]?.jsonPrimitive?.contentOrNull} ${ao["action"]?.jsonPrimitive?.contentOrNull} $args".trim()
+                        // Arguments may be lists or objects (owner's stuck PC Jav: filesystem.delete {paths: […]} broke every request).
+                        val ao = a as? JsonObject ?: return@forEach
+                        val args = (ao["args"] as? JsonObject)?.values?.joinToString(" ") { v -> (v as? JsonPrimitive)?.contentOrNull ?: v.toString() }.orEmpty()
+                        did += "${(ao["device"] as? JsonPrimitive)?.contentOrNull} ${(ao["action"] as? JsonPrimitive)?.contentOrNull} $args".trim()
                     }
                 } else if (m.content.startsWith("Results:")) failed += Regex("FAILED").findAll(m.content).count()
             }

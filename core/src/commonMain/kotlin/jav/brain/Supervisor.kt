@@ -241,7 +241,15 @@ class Supervisor(
                 val job = scope.launch {
                     // A request never hangs (owner: "Jav PC is stuck doing something" for minutes): 3 minutes at most.
                     val ok = kotlinx.coroutines.withTimeoutOrNull(TURN_LIMIT_MS) {
-                        runCatching { handle(turnU) }.onFailure { if (it !is CancellationException) log(LogLevel.ERROR, "turn failed: ${it.message}") }
+                        runCatching { handle(turnU) }.onFailure { e ->
+                            if (e is CancellationException) return@onFailure
+                            log(LogLevel.ERROR, "turn failed: ${e.message}")
+                            // Never left "thinking" (owner: "on PC it's stuck doing something, processes forever"): an error, said once.
+                            _turns.value.firstOrNull()?.takeIf { !it.status.let { s -> s == "done" || s == "error" || s == "not for me" || s.startsWith("dropped") } }
+                                ?.let { t -> update(t.id) { it.copy(status = "error", error = e.message ?: "failed") } }
+                            runCatching { say(turnU.sessionId, "Sorry, something went wrong on my side with that.") }
+                            _state.value = "idle"
+                        }
                     }
                     if (ok == null) {
                         log(LogLevel.ERROR, "request took over ${TURN_LIMIT_MS / 1000} s: stopped")
@@ -1951,9 +1959,9 @@ class Supervisor(
 
     private fun describeMedia(r: ActionOutcome?): String {
         if (r == null || !r.ok) return "online"
-        val players = (r.data?.get("players") as? kotlinx.serialization.json.JsonArray)?.map { it.jsonObject } ?: emptyList()
+        val players = (r.data?.get("players") as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
         if (players.isEmpty()) return "nothing playing"
-        fun str(o: JsonObject, k: String) = o[k]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+        fun str(o: JsonObject, k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
         val p = players.firstOrNull { str(it, "state") == "playing" } ?: players.first()
         val what = listOfNotNull(str(p, "title")?.let { "\"$it\"" }, str(p, "artist")?.let { "by $it" }).joinToString(" ").ifEmpty { "something" }
         val state = if (str(p, "state") == "playing") "playing" else "paused"
