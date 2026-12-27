@@ -45,4 +45,26 @@ class PreferHereTest {
         val plan = """{"addressed": true, "say": "Paused.", "actions": [{"device": "S23", "action": "media.key", "args": {"key": "pause"}}], "then": "listen"}"""
         assertEquals("ph media.key", run("Jav, pause the music", plan).first())
     }
+
+    // Owner: "find my CV, it should be somewhere in the sync folder" searched the whole home.
+    @Test fun searchesTheFolderNamed() {
+        val calls = mutableListOf<String>()
+        val gw = object : DeviceGateway {
+            override suspend fun devices() = listOf(DeviceInfo("pc", "codrut-desktop", "linux", true, listOf("filesystem"), listOf("filesystem.search")))
+            override suspend fun control(uuid: String, action: String, args: JsonObject, timeoutMs: Long): ActionOutcome {
+                calls += "$action $args"
+                return ActionOutcome("", action, true, buildJsonObject { put("found", 0) })
+            }
+        }
+        var n = 0
+        val b = Supervisor(BrainConfig(deviceId = "codrut-desktop", speculative = false), FakeLlm { listOf(
+            """{"addressed": true, "say": "Looking.", "actions": [{"device": "codrut-desktop", "action": "filesystem.search", "args": {"query": "CV", "path": ""}}], "then": "continue"}""").getOrElse(n++) {
+            """{"addressed": true, "say": "Nothing there.", "actions": [], "then": "listen"}""" } },
+            { gw }, StaticKnowledge(Knowledge(personality = "p")), { null }, object : OutputSink { override suspend fun emit(d: OutputDirective) {} },
+            { System.currentTimeMillis() }, { "now" })
+        b.start(); b.input("Hey Jav, please find my CV. It should be somewhere in the sync folder.")
+        runBlocking { withTimeout(5_000) { while (b.turns.value.none { it.status == "done" }) delay(10) } }
+        b.close()
+        assertEquals("filesystem.search {\"query\":\"CV\",\"path\":\"~/sync\"}", calls.first())
+    }
 }

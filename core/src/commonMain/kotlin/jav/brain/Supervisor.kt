@@ -2488,6 +2488,7 @@ class Supervisor(
         if (heard != null && d.addressed && !afterResults) d = mailOrChat(codeAsked(recapAsked(d, heard), heard), heard)
         if (heard != null && d.addressed) d = latestAsked(d, heard.substringBefore('\n'))
         if (heard != null && d.addressed && !ownerStep) d = preferHere(d, heard.substringBefore('\n'), heardOn)
+        if (heard != null && d.addressed) d = folderAsked(d, heard.substringBefore('\n'))
         if (heard != null && d.addressed) d = voiceAsked(d, heard.substringBefore('\n'))
         if (heard != null && !afterResults) d = dropRepeats(d, heard)
         // "What's your name?" is about Jav: an answer without Jav's name gave the owner's name (2B).
@@ -2688,6 +2689,33 @@ class Supervisor(
             ?: jstr(d["path"]) ?: jstr(d["saved"])?.lineSequence()?.firstOrNull()
         if (!p.isNullOrBlank()) { lastPath = p; lastPathAt = clock(); if (device.isNotBlank()) synchronized(pathsOn) { pathsOn[p] = device; while (pathsOn.size > 40) pathsOn.remove(pathsOn.keys.first()) } }
     }
+    /**
+     * "Find my CV, it should be somewhere in the sync folder" (owner: the 4B searched the whole home, then guessed /home/…/sync):
+     * a folder named in the words is where filesystem.search looks when the model gave none (or home). Device control matches
+     * the name loosely and finds a folder of that name elsewhere in home.
+     */
+    private val IN_FOLDER = Regex("""\b(?:in|inside|under|within|from|through)\s+(?:the\s+|my\s+|a\s+)?(?:folder\s+(?:called|named)\s+)?["“]?([\p{L}\p{N}][\p{L}\p{N} ._&-]{0,40}?)["”]?\s+(?:folder|directory|dir)\b""", RegexOption.IGNORE_CASE)
+    private val IN_FOLDER_NAMED = Regex("""\b(?:in|inside|under|within|from)\s+(?:the\s+|my\s+|a\s+)?(?:folder|directory)\s+(?:called\s+|named\s+)?["“]?([\p{L}\p{N}][\p{L}\p{N}._&-]{0,40})""", RegexOption.IGNORE_CASE)
+    private fun folderAsked(d: Decision, heard: String): Decision {
+        if (d.actions.none { it.action == "filesystem.search" }) return d
+        val name = (IN_FOLDER.find(heard)?.groupValues?.get(1) ?: IN_FOLDER_NAMED.find(heard)?.groupValues?.get(1))
+            ?.trim()?.removePrefix("the ")?.removePrefix("my ")?.takeIf { it.isNotBlank() && it.lowercase() !in setOf("home", "this", "that", "same", "right", "whole", "entire") } ?: return d
+        val want = searchKey(name)
+        var changed = false
+        val acts = d.actions.map { a ->
+            if (a.action != "filesystem.search") return@map a
+            val path = (a.args["path"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            // Already inside a folder of that name: the model's path stands.
+            if (path.split('/', '\\').any { searchKey(it).removeSuffix("s") == want.removeSuffix("s") }) return@map a
+            if (path.isNotEmpty() && path !in setOf("~", "~/", "/") && !Regex("^/home/[^/]+/?$|^/Users/[^/]+/?$|^/storage/emulated/0/?$|^/sdcard/?$").matches(path)) return@map a
+            changed = true
+            PlannedAction(a.device, a.action, JsonObject(a.args + ("path" to JsonPrimitive("~/$name"))))
+        }
+        if (!changed) return d
+        log(LogLevel.INFO, "folder named: filesystem.search in ~/$name")
+        return d.copy(actions = acts)
+    }
+
     /** Files and folders an action returned, and the device they are on. */
     private val pathsOn = LinkedHashMap<String, String>()
 
