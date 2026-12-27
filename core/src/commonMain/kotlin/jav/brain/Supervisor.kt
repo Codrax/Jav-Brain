@@ -27,6 +27,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
 enum class LogLevel { DEBUG, INFO, WARN, ERROR }
@@ -772,6 +773,7 @@ class Supervisor(
             }
             addHistory(res, Msg("assistant", compact(nd)))
             d = guard(nd.copy(addressed = true), afterResults = true, heard = text, heardOn = u.deviceId)
+            d = codeMailRead(d, text, outcomes)
             // The same action with the same arguments twice in one request: already done (owner: "open settings" took
             // ten screenshots, the 4B repeated screenshot.save every step).
             val done = steps.flatMap { it.actions }.map { "${it.device}|${it.action}|${it.args}" }.toSet()
@@ -2161,12 +2163,60 @@ class Supervisor(
     private fun codeAsked(d: Decision, heard: String): Decision {
         if (!CODE_ASK.containsMatchIn(heard) || d.actions.any { it.action == "android-message.list" || it.action == "email.viewemails" || it.action == "email.read" }) return d
         if (d.actions.any { it.action.endsWith(".send") || it.action == "android-call.dial" }) return d
+        // "…in my emails / chats": that list (mailOrChat plans it), not the texts.
+        if (MAIL_WORD.containsMatchIn(heard) || CHAT_WORD.containsMatchIn(heard)) return d
         val phone = _devices.value.filter { it.connected && "android-message.list" in it.actions }
             .sortedByDescending { it.name.equals(workflowDevice("", "android-message.list"), true) }.firstOrNull() ?: return d
         log(LogLevel.INFO, "code asked: android-message.list on ${phone.name}")
         return d.copy(actions = listOf(PlannedAction(phone.name, "android-message.list", buildJsonObject {
             put("minutes", kotlinx.serialization.json.JsonPrimitive(30)); put("limit", kotlinx.serialization.json.JsonPrimitive(5)) })),
             then = "continue", possible = true, say = d.say.takeIf { it.isNotBlank() && !CLAIM.containsMatchIn(it) && !Regex("(?i)can't|cannot|unable|don't have").containsMatchIn(it) } ?: "Checking your messages.")
+    }
+
+    /**
+     * "Check my latest emails (for a login code)" (owner: "it literally performs a search for 'login code' … latest emails does not
+     * mean search all of them"): the newest few, no word search, unless the owner asked for one ("search / about / containing / from …").
+     * A code expression ("login code", "2FA code") is never searched for: no email says that; the subjects tell which one has it.
+     */
+    private val LATEST = Regex("""\b(latest|newest|recent|last|new)( (few|couple( of)?|\d+|two|three|five|ten))?( (e-?mails?|mails?|messages|texts|sms|chats|inbox|notifications))\b|\b(my|the) inbox\b""", RegexOption.IGNORE_CASE)
+    private val SEARCH_WORDS = Regex("""\b(search|look(ing)? for (an? |the )?(e-?mail|mail|message)s? (about|with|from|containing)|about|containing|mentioning|with the words?|subject|titled|called)\b""", RegexOption.IGNORE_CASE)
+    /** Lists of messages (owner: "generally true when asking for codes, sms, message, anything really"). */
+    private val LIST_READS = setOf("email.viewemails", "message.viewchats", "android-message.list")
+    private fun latestAsked(d: Decision, heard: String): Decision {
+        val code = CODE_ASK.containsMatchIn(heard)
+        val latest = LATEST.containsMatchIn(heard)
+        if (!code && !latest) return d
+        var changed = false
+        val acts = d.actions.map { a ->
+            if (a.action !in LIST_READS) return@map a
+            val search = (a.args["search"] as? JsonPrimitive)?.content?.trim().orEmpty()
+            val drop = search.isNotEmpty() && (CODE_ASK.containsMatchIn(search) || Regex("(?i)^(codes?|2fa|otp|pin|verification|login|sign ?in)$").matches(search) ||
+                (latest && !SEARCH_WORDS.containsMatchIn(heard)))
+            if (!drop && (a.args["limit"] != null || !latest)) return@map a
+            changed = true
+            PlannedAction(a.device, a.action, JsonObject(a.args.filterKeys { !(drop && it == "search") } +
+                (if (a.args["limit"] == null) mapOf("limit" to JsonPrimitive(if (code) 10 else 5)) else emptyMap())))
+        }
+        if (!changed) return d
+        log(LogLevel.INFO, "latest asked: no word search (${d.actions.mapNotNull { (it.args["search"] as? JsonPrimitive)?.content }})")
+        return d.copy(actions = acts)
+    }
+
+    /** Subjects / senders that carry a one-time code. */
+    private val CODE_SUBJECT = Regex("""\b(codes?|verif\w*|sign[ -]?in|log[ -]?in|logon|2fa|two[ -]factor|one[ -]time|otp|passcode|security|confirm\w*|authenticat\w*|pin|access|magic link|password reset)\b""", RegexOption.IGNORE_CASE)
+    /** After the newest emails were listed for a code (owner: "decide based on title which has a login code"): the newest one whose subject or sender says so is read. */
+    private fun codeMailRead(d: Decision, heard: String, outcomes: List<ActionOutcome>): Decision {
+        if (!CODE_ASK.containsMatchIn(heard) || outcomes.any { it.action == "email.read" } || d.actions.any { it.action == "email.read" }) return d
+        if (d.actions.any { it.action !in setOf("email.viewemails") }) return d
+        val list = outcomes.lastOrNull { it.ok && it.action == "email.viewemails" } ?: return d
+        val mails = (list.data?.get("emails") as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        fun f(m: JsonObject, k: String) = (m[k] as? JsonPrimitive)?.content.orEmpty()
+        val pick = mails.firstOrNull { CODE_SUBJECT.containsMatchIn(f(it, "subject")) } ?: mails.firstOrNull { CODE_SUBJECT.containsMatchIn(f(it, "from")) } ?: return d
+        val id = f(pick, "id").ifBlank { return d }
+        log(LogLevel.INFO, "code asked: reading \"${f(pick, "subject")}\"")
+        return d.copy(actions = listOf(PlannedAction(list.device, "email.read", buildJsonObject {
+            put("email", JsonPrimitive(id)); f(pick, "account").takeIf { it.isNotBlank() }?.let { put("account", JsonPrimitive(it)) } })),
+            then = "continue", possible = true, say = "")
     }
 
     /**
@@ -2424,6 +2474,7 @@ class Supervisor(
         // should work too"): the owner's words name one, the model picked the other's action → swapped; chat or mail words
         // and no action of that kind at all → its list.
         if (heard != null && d.addressed && !afterResults) d = mailOrChat(codeAsked(recapAsked(d, heard), heard), heard)
+        if (heard != null && d.addressed) d = latestAsked(d, heard.substringBefore('\n'))
         if (heard != null && d.addressed) d = voiceAsked(d, heard.substringBefore('\n'))
         if (heard != null && !afterResults) d = dropRepeats(d, heard)
         // "What's your name?" is about Jav: an answer without Jav's name gave the owner's name (2B).

@@ -413,3 +413,10 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   an SMS read): `voiceAsked` on every step: voice.stop only on stop words (REC_STOP), voice.discard only on discard words;
   "start recording / record a voice note" (REC_START) = voice.record on the device named (phone / computer) or the one talked on,
   and the turn ends there; no device with voice.record → said plainly, nothing run.
+- **Latest = the newest few** (owner: "check my latest emails for a login code" searched for "login code"; "latest emails does not
+  mean search all of them"; "generally true when asking for codes, sms, message, anything really"): `latestAsked` on every step for
+  the message lists (`LIST_READS`: email.viewemails, message.viewchats, android-message.list): "latest / newest / recent / last …
+  emails / messages / texts / chats" drops the model's word search unless the owner asked for one (SEARCH_WORDS: search, about,
+  containing, subject …) and sets a limit (5, 10 for a code); a code expression ("login code", "2FA", "verification") is never a
+  search. `codeMailRead`: after the list, a code ask reads the newest email whose subject (else sender) looks like a code mail
+  (CODE_SUBJECT). viewemails already logs in and reads the server every time (no cache). LatestMailTest.
