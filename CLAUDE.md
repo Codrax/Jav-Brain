@@ -385,3 +385,6 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   (filesystem.read), a web link (`fetchBytes`) or picture:N of the last search → `Llm.see`; a PDF there is read as text.
   Guard: "analyse / describe / look at / what's in the picture / it" with no look planned → picture.look on the picture a
   file action just returned (`lastPath`), else the search's first. PdfTextTest, OpenFileTest.analyseThePicture.
+- **Forgiving names** (owner: "and and & are the same thing, spaces don't matter …"): `searchKey` / `searchWords` (SearchKey.kt,
+  the same rule as jav.dcm.SearchText in the modules) for workflow names (`closestName`) and the contact lookup behind
+  "email Ana" (`contactEmails`).

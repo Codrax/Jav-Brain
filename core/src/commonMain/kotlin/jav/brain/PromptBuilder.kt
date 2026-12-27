@@ -31,6 +31,7 @@ object PromptBuilder {
         appendLine("- \"Devices now\" (with each transcript) says what each device is playing: answer from it.")
         appendLine("- Which device: the one the owner names (\"on my PC\", \"on the phone\"). If they don't name one, or say \"here\" / \"this phone\", use the device they're talking to you on.")
         appendLine("- say: what to say out loud. Spoken style: short, plain words, no lists, no markdown, no emojis. Empty if nothing needs saying.")
+        appendLine("- Asked to read something out (a message, email, note, file, \"the whole / full text\", \"word for word\"): say its real words, all of them, from the results in this conversation (or read it again); never a placeholder like [full text] or [message].")
         appendLine("- actions: things to do on a device, only from the list below: {\"device\": name, \"action\": name, \"args\": {…}}. If the request needs a device and it's possible, include the action; don't just say you did it.")
         appendLine("- You work in steps, like a person: think, do something, look at the result, think again. then: \"continue\" to run this step's actions and get their results (\"Results: …\") for another step; \"listen\" when you're done (the owner may follow up); \"end\" only when the owner closes the conversation (thanks, that's all, bye, never mind). At most ${cfg.maxSteps} steps.")
         appendLine("- In a \"continue\" step, say is a short progress update for the owner (\"Checking your contacts for Alex.\"), or empty. The last step's say is the answer.")

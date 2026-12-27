@@ -634,6 +634,7 @@ class Supervisor(
             if (RUN_WORKFLOW.containsMatchIn(text)) return@early   // run directly (workflowAsked)
             if (MATH_ASK.containsMatchIn(text) || UnitConvert.parseAsk(text) != null || CALC_WORDS.containsMatchIn(text)) return@early   // checked against the calculator first
             if (webOn && SEARCH_ASK.containsMatchIn(text)) return@early   // may become a search (the model answers from memory)
+            if (PLACEHOLDER.containsMatchIn(s)) return@early   // the real words go in first (withRealText)
             saidEarly = s; scope.launch { say(u.sessionId, s, kind) }
         }
         val wakeWord = heardWake(u.audioStart, u.audioEnd)
@@ -1068,11 +1069,12 @@ class Supervisor(
             (r?.data?.get("contacts") as? kotlinx.serialization.json.JsonArray)?.forEach { c ->
                 val o = c as? JsonObject ?: return@forEach
                 val name = (o["name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
-                (o["emails"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull()?.let { e -> out += name to (e as kotlinx.serialization.json.JsonPrimitive).content }
+                // "ana@work.example (work)": the address without its label.
+                (o["emails"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull()?.let { e -> out += name to (e as kotlinx.serialization.json.JsonPrimitive).content.substringBefore(" (").trim() }
             }
         }
         // An exact name beats people who only share a word.
-        val exact = out.filter { it.first.equals(who, true) || it.first.split(' ').any { p -> p.equals(who, true) } }
+        val exact = out.filter { searchKey(it.first) == searchKey(who) || searchKey(who) in searchWords(it.first) }
         return exact.ifEmpty { out }
     }
 
@@ -1090,7 +1092,45 @@ class Supervisor(
         actInner(a).let { r -> if (r.ok && a.action == "filesystem.read") pdfRead(r) else r }.also {
             if (it.ok && (a.action == "web.read" || a.action == "web.search")) noteLinks(it)
             if (it.ok && (a.action.startsWith("filesystem.") || a.action == "email.saveattachments" || a.action == "download.start")) notePath(it)
+            if (it.ok && a.action in READS_TEXT) noteRead(it)
         }
+
+    // ---- "Read it in full" (owner's log: asked three times for Alex's whole message, the 4B said "Alex said: 'wanna make
+    // andreis old ideea... [full text]'": the text was in its context, the spoken-style rule made it write a placeholder) ----
+
+    private val READS_TEXT = setOf("message.readchat", "email.read", "android-message.list", "filesystem.read", "web.read", "notifications.check")
+    /** A placeholder where real words belong: "[full text]", "[message]", "[the rest]", "[…]". */
+    private val PLACEHOLDER = Regex("""\[(?:(?:the |his |her |their |full |whole |complete |entire )*(?:text|message|messages|content|email|body|rest|note|file|transcript|words)[^\]]{0,20}|\.\.\.|…)\]""", RegexOption.IGNORE_CASE)
+    /** The words the last read action gave (messages as "Alex: …" lines, an email's or file's text), for [withRealText]. */
+    @Volatile private var lastRead: String? = null
+    @Volatile private var lastReadAt = 0L
+    private fun noteRead(o: ActionOutcome) {
+        val d = o.data ?: return
+        val msgs = (d["messages"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it as? JsonObject }
+        val text = if (msgs != null) msgs.takeLast(30).mapNotNull { m ->
+            val t = jstr(m["text"]) ?: jstr(m["body"]) ?: return@mapNotNull null
+            (jstr(m["from"])?.let { "$it: " } ?: "") + t.trim()
+        }.joinToString("\n")
+        else listOf("text", "body", "content").firstNotNullOfOrNull { k -> jstr(d[k])?.takeIf { it.isNotBlank() } }
+        if (!text.isNullOrBlank()) { lastRead = text.take(4_000); lastReadAt = clock() }
+    }
+    /**
+     * A say with a placeholder gets the real words of the last thing read (30 min), one line each; with nothing read, Jav says
+     * it has to read it again instead of a placeholder.
+     */
+    private fun withRealText(d: Decision): Decision {
+        if (!PLACEHOLDER.containsMatchIn(d.say)) return d
+        val read = lastRead?.takeIf { clock() - lastReadAt < 30 * 60_000L }
+        log(LogLevel.WARN, "placeholder in \"${d.say}\": " + if (read != null) "the text read last instead" else "nothing read to put there")
+        val say = if (read != null) {
+            val lines = read.lines().filter { it.isNotBlank() }
+            // "Alex: a" / "Alex: b" → "Alex wrote:" then the lines, when one person wrote them all.
+            val who = lines.map { it.substringBefore(": ", "") }.distinct().singleOrNull()?.takeIf { it.isNotEmpty() && it.length < 60 }
+            if (who != null) "$who wrote:\n" + lines.joinToString("\n") { "• " + it.substringAfter(": ") }
+            else "Here it is:\n" + lines.joinToString("\n") { "• $it" }
+        } else "I don't have that text any more. Ask me to read it again and I'll fetch it."
+        return d.copy(say = say)
+    }
 
     private suspend fun actInner(a0: PlannedAction): ActionOutcome {
         // A send is filled in first (address, attachments), so the same draft is asked about and sent.
@@ -2098,7 +2138,7 @@ class Supervisor(
     }
 
     private fun guard(d0: Decision, afterResults: Boolean = false, heard: String? = null, heardOn: String = "", ownerStep: Boolean = false): Decision {
-        var d = d0
+        var d = withRealText(d0)
         // "Be quiet for 10 minutes" is app.quiet, not app.mute (owner: the countdown never showed; a small model muted
         // instead): a time said with a mute becomes the quiet timer.
         if (heard != null && d.actions.any { it.action == "app.mute" }) quietMinutes(heard)?.let { min ->
@@ -2768,7 +2808,7 @@ internal fun parseSeconds(text: String): Double? {
 
 /** The workflow name closest to what was heard: the same letters, one holding the other, else a few letters off. */
 internal fun closestName(said: String, names: List<String>): String? {
-    fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+    fun norm(s: String) = searchKey(s)   // case, spaces, symbols, accents, "&" / "and" don't matter (owner)
     val q = norm(said).ifEmpty { return null }
     names.firstOrNull { norm(it) == q }?.let { return it }
     names.filter { norm(it).contains(q) || q.contains(norm(it)) }.singleOrNull()?.let { return it }
