@@ -137,7 +137,11 @@ class Supervisor(
 
     /** Fast simple tasks on by default (owner: phones and low-end devices; the host sets it). */
     @Volatile var fastDefault = false
-    fun fastOn(category: String) = config.fastTasks[category] ?: fastDefault
+    /** Unset categories: [fastDefault], except the quick, harmless ones, on everywhere (owner, 2026-12-28: "a lot of scenarios
+     *  still go through the ai engine": the PC sent "List my timers." to the model). */
+    fun fastOn(category: String) = config.fastTasks[category] ?: (fastDefault || (fastEverywhere && category in FastTasks.EVERYWHERE))
+    /** The host turns [FastTasks.EVERYWHERE] on (Javy); off in plain setups and tests. */
+    @Volatile var fastEverywhere = false
     internal val fast = FastTasks(fastHost)
     private val fastHost get() = object : FastTasks.Host {
         override val selfName get() = self.name
@@ -470,6 +474,10 @@ class Supervisor(
                     memory.clear(); log(LogLevel.DEBUG, "new conversation")
                 }
                 sessionId = e.sessionId
+                // Woken by a wake word (not a tap or the tray): its first words must name Jav (nameCheck).
+                // A very sure wake (≥ 0.9) is trusted as it is: Whisper sometimes leaves the name out.
+                if (voiceWoken.size > 50) { voiceWoken.clear(); addressedIn.clear() }
+                e.sessionId?.let { sid -> if (e.keyword != null && e.keyword != "manual" && (e.score ?: 0.0) < 0.9) voiceWoken[sid] = e.keyword }
                 e.timestamp.takeIf { it > 0 }?.let { t -> synchronized(wakes) { wakes.addLast(t); while (wakes.size > 10) wakes.removeFirst() } }
                 scope.launch { deviceContext(maxAgeMs = 0) }   // ready by the time the user stops talking
                 e.sessionId?.let { sid -> claimWake(sid, e.score ?: 0.0) }
@@ -768,8 +776,12 @@ class Supervisor(
         // Partly Jav's own words: dropped when nothing else was said, else the model is told (unless the wake word was heard).
         val echo = if ((u.source == "live" || u.source == "transcript") && !heardWake(u.audioStart, u.audioEnd)) partEcho(u.text) else null
         if (echo?.drop == true) { log(LogLevel.INFO, "ignored own voice (repeats \"${echo.run}\"): \"${u.text}\""); return }
+        // A wake word heard in other talk (owner: "it seemed to activate when I never called it for random nonsense text and it
+        // actually replied … embarrassing"): the first words after a voice wake have Jav's name in them (the wake word is in
+        // the audio before them), else they weren't for Jav. Follow-ups in the conversation, typing and taps don't need it.
+        if (!nameCheck(u)) return
         // Fast simple tasks (owner): one of the known phrasings, answered without the model (works with none loaded).
-        if (fastTask(u)) return
+        if (fastTask(u)) { u.sessionId?.let { addressedIn += it }; return }
         // No model chosen (owner): one short reply per conversation, nothing else.
         if (config.model.kind == "none") {
             val id = nextTurnId++; u.turnId = id
@@ -842,6 +854,7 @@ class Supervisor(
             pendingTell = null
             d = tellDecision(peer, text.trim(), ask = false)
         }
+        if (d.addressed) u.sessionId?.let { addressedIn += it }
         if (!d.addressed) {
             // Kept in the conversation: context for what comes next, and the prompt stays cached.
             attempt.sent?.let { addHistory(it, Msg("assistant", NOT_ADDRESSED)) }
@@ -2367,6 +2380,33 @@ class Supervisor(
     private val wakes = ArrayDeque<Long>()
 
     /** Jav said one of its names in something said while [from]..[to] was heard (its own voice could wake it). */
+    /** Sessions opened by a wake word (session → the word), and the ones where Jav was already talked to. */
+    private val voiceWoken = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val addressedIn: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** False = dropped: the first words after a voice wake don't sound like Jav's name or the wake word. */
+    private suspend fun nameCheck(u: Utterance): Boolean {
+        val sid = u.sessionId ?: return true
+        if (u.source != "transcript" && u.source != "live") return true
+        val word = voiceWoken[sid] ?: return true
+        if (sid in addressedIn) return true
+        if (nameLike(u.text, word)) return true
+        val heard = if (u.source == "live") withTimeoutOrNull(15_000) { u.final.await() } ?: u.text else u.text
+        if (heard != u.text && nameLike(heard, word)) return true
+        log(LogLevel.INFO, "ignored: no name in the words after the wake word \"$word\": \"${heard.take(120)}\"")
+        return false
+    }
+
+    internal fun nameLike(text: String, wakeWord: String = ""): Boolean {
+        val t = text.lowercase()
+        if (NAME_LIKE.containsMatchIn(t)) return true
+        val own = config.name.trim().lowercase()
+        if (own.length >= 2 && Regex("""\b${Regex.escape(own)}\b""").containsMatchIn(t)) return true
+        // The wake word as written ("youdevice" said as "you device"): its letters run together somewhere.
+        val w = wakeWord.lowercase().filter { it.isLetter() }
+        return w.length >= 4 && w in t.filter { it.isLetter() }
+    }
+
     private fun namedItself(from: Long?, to: Long?): Boolean {
         if (from == null || to == null) return true
         return synchronized(saidRecently) { saidRecently.any { (at, said) -> at in (from - 30_000)..to && OWN_NAME.containsMatchIn(said) } }
@@ -3509,6 +3549,8 @@ class Supervisor(
     private val CLAIM = Regex("""^\W*(ok(ay)?|sure|alright|got it)?\W*(i'?m |i am |i'll |i will )?(calling|dialing|checking|looking|searching|finding|getting|fetching|reading|showing|trying|try|retrying|opening|turning|sending|texting|locking|playing|starting|launching|setting|switching|closing|muting|unmuting|skipping|pausing|lowering|raising|moving|typing|taking|shutting|rebooting|restarting|installing|copying|writing|creating|deleting)\b""", RegexOption.IGNORE_CASE)
 
     private val NOT_ADDRESSED = """{"addressed":false}"""
+    /** How Whisper writes Jav's names and the wake words: Jav, Javy, Jaev, Jeff, Java, Jay, Jarvis, You Device, Your device, Yo device, U device. */
+    private val NAME_LIKE = Regex("""\b(?:j[aeiy]{1,2}[vwbfy]\w*|jay|jai|jarv\w*|j\.?\s?a\.?\s?v|(?:you|your|yo|u|ya|yu)\s*-?\s*devi[cs]e?s?\w*|devi[cs]e|j(?:e?a|e)n+[aeiy]\w*|jam[eiy]\w*|jaim\w*)\b""")
     /** For the history: without the reasoning (prompt size), the rest as decided. */
     /**
      * The pills under a finished answer (owner): links to what the actions found (files and folders: open them on their

@@ -126,6 +126,8 @@ object ActionHints {
 
     val enums: Map<String, Pair<String, List<String>>> = mapOf(
         "media.key" to ("key" to listOf("play", "pause", "play_pause", "next", "previous", "stop")),
+        "media.shuffle" to ("on" to listOf("true", "false", "toggle")),
+        "media.repeat" to ("mode" to listOf("off", "one", "all", "toggle")),
     )
 
     val args = mapOf(
@@ -150,6 +152,9 @@ object ActionHints {
         "clipboard.get" to "", "clipboard.set" to "text",
         "clipboard.share" to "from: the device whose clipboard is copied (\"\" = the one the owner is on; \"copy the phone's clipboard to the computer\" = the phone) -> copied to every other device, text or image. Use it when the owner asks to send / share / copy a clipboard to other devices",
         "media.key" to "key: play|pause|play_pause|next|previous|stop",
+        "media.like" to "-> likes / loves / thumbs up what's playing (its app's own like button). For: like this song, add this to my liked songs",
+        "media.shuffle" to "on: true|false|toggle -> shuffle in the app playing. For: shuffle, turn shuffle off",
+        "media.repeat" to "mode: off|one (this song)|all|toggle -> repeat in the app playing. For: repeat this song, loop, turn off repeat",
         "media.info" to "-> what's playing: app, title, artist, playing/paused",
         "media.volume" to "one of: level 0-100 | change ±% (a bit = 10) | mute true|false|toggle",
         "torch.set" to "on",

@@ -1188,3 +1188,18 @@ class SendChatTest {
         assertTrue("Attached: cv.pdf" in asked.single(), asked.toString())
     }
 }
+
+/** Owner: "it seemed to activate when I never called it for random nonsense text and it actually replied". */
+class NameCheckTest {
+    @Test fun wordsAfterAVoiceWakeNameJav() {
+        val b = Supervisor(BrainConfig(name = "Jay"), FakeLlm { "" }, { null }, StaticKnowledge(Knowledge(personality = "p")), { null },
+            object : OutputSink { override suspend fun emit(d: OutputDirective) {} }, { 0L }, { "now" })
+        for (t in listOf("Hey you device, find my CV file.", "Your device, sleep.", "Yo, yo device. Find me pizza places nearby.", "Jaev, the other... yeah.",
+                "Hey, hey, Jay. You device.", "Jarvis, what time is it", "Hey Jav", "Javi what's up", "Okay, find your device."))
+            assertTrue(b.nameLike(t, "youdevice"), t)
+        for (t in listOf("I'm gonna go to the store and see what happens.", "Hello, and welcome to the last episode of the Microsoft Office.",
+                "Say you add one over here, let's align it to the right", "What should I ask Claude to just help debug? Oh.", "Too long to type."))
+            assertFalse(b.nameLike(t, "jamey"), t)
+        assertTrue(b.nameLike("you device", "youdevice"))
+    }
+}

@@ -516,3 +516,14 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   clock app"): `placeTime` (WorldTime.kt, jvmShared WorldTimeJvm.kt): every city in the tz database, a table of countries, US
   states, big cities and abbreviations (PST, CET, UTC+3), offline; fast task "timezone" ("what time is it in Tokyo", "the time
   difference with London"), an unknown place goes to the model. WorldTimeTest.
+- **Nonsense after a false wake** (owner, 2026-12-28: "it seemed to activate when I never called it for random nonsense text and it
+  actually replied"): after a wake word (not a tap) with a score under 0.9, the session's words count only once one names Jav
+  (`nameCheck` / `nameLike`: Whisper's spellings of Jav, Jay, Jarvis, Janette, Jamey, "you / your / yo device", the config
+  name, the wake word's letters run together); until then they're dropped before fast tasks and the model. NameCheckTest.
+- **"You Device" and fast tasks** (owner: "the quick commands don't seem to always work when saying you device"): NAMES has
+  your / yo / u device, youdevice, Jaev, Javi; greetings repeat ("Hey, hey, Jay. You device."); a request said in several
+  sentences ("Your device, sleep. Your device, put computer to sleep.") matches when every sentence is a filler or the same
+  category (the last one runs). The PC's "List my timers." went to the model because unset categories were off on the PC:
+  `FastTasks.EVERYWHERE` (time, calc, timezone, timers, stopwatch, alarm view / set, music, volume, now playing, weather,
+  lock) is on by default on every device. New categories volume (`media.volume`: up / down / to N % / mute) and nowplaying
+  (`media.info`); music also does like / shuffle / repeat (`media.like` / `shuffle` / `repeat`).

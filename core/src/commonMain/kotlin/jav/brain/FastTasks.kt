@@ -47,6 +47,21 @@ class FastTasks internal constructor(private val host: Host) {
     // ------------------------------------------------------------------ the phrasings
 
     private fun match(text0: String, enabled: (String) -> Boolean): Match? {
+        single(text0, enabled)?.let { return it }
+        // Said in several sentences (owner's log: "Your device, sleep. Your device, put computer to sleep. Your device."):
+        // names and fillers dropped, the rest all asking for the same thing → the last of them.
+        val parts = text0.split(Regex("""(?<=[.!?])\s+""")).map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.size < 2) return null
+        val found = mutableListOf<Match>()
+        for (p in parts) {
+            val c = clean(p, host.selfName).first.trim().trimEnd('.', '!', '?', ',')
+            if (c.isBlank() || FILLER.matches(c)) continue
+            found += single(p, enabled) ?: return null
+        }
+        return found.lastOrNull()?.takeIf { f -> found.all { it.category == f.category } }
+    }
+
+    private fun single(text0: String, enabled: (String) -> Boolean): Match? {
         val (text, kind) = clean(text0, host.selfName)
         if (text.isBlank()) return null
         // As said, then without symbols (owner: "remove symbols … so it has chances to match"); the first keeps what a
@@ -374,7 +389,7 @@ class FastTasks internal constructor(private val host: Host) {
         rule("lock", """lock (?:the |my |this )?(?:screen|computer|pc|laptop|phone|device)|lock it""") { _, _, kind ->
             simple("lock", "lock.screen", kind, listOf("Locked.", "Screen locked.", "Done, it's locked."))
         },
-        rule("sleep", """(?:put|send) (?:the |my |this )?(?:computer|pc|laptop|desktop) to sleep|suspend (?:the |my |this )?(?:computer|pc|laptop|desktop)|(?:the |my )?(?:computer|pc|laptop) to sleep|sleep (?:the |my )?(?:computer|pc|laptop)""") { _, _, kind ->
+        rule("sleep", """(?:put|send) (?:the |my |this )?(?:computer|pc|laptop|desktop) to sleep|suspend (?:the |my |this )?(?:computer|pc|laptop|desktop)|(?:the |my )?(?:computer|pc|laptop) to sleep|sleep (?:the |my )?(?:computer|pc|laptop)|sleep(?: now)?""") { _, _, kind ->
             simple("sleep", "sleep.now", kind ?: "computer", listOf("Going to sleep.", "Putting it to sleep.", "Good night."))
         },
         rule("poweroff", """(?:shut down|shutdown|power off|turn off|switch off)\s+(?:the |my |this )?(?:computer|pc|laptop|desktop|phone)|shut (?:the |my )?(?:computer|pc|laptop|desktop) (?:down|off)""") { _, text, kind ->
@@ -408,6 +423,77 @@ class FastTasks internal constructor(private val host: Host) {
             ({
                 val (o, s) = one("clipboard", PlannedAction(host.selfName, "clipboard.share", obj("from" to "")))
                 if (!o.ok) failed("clipboard", o, s) else Answer("clipboard", pick("Shared your clipboard.", "Your clipboard is on the other devices now.", "Done, it's copied over."), s)
+            })
+        },
+        // Volume and what's playing (owner: "make them more easy to trigger, a lot of scenarios still go through the ai engine").
+        rule("volume", """(?:turn |crank |bring |pump )?(?:the )?(?:volume|sound|music|audio|it)\s+(up|down)(?: (?:a bit|a little|a lot|some|more))?|(?:turn|crank|bring) (up|down) (?:the )?(?:volume|sound|music|audio)(?: (?:a bit|a little|a lot|more))?|(louder|quieter|softer)(?: please)?|(?:make it|a bit|a little) (louder|quieter|softer)|(increase|raise|lower|decrease|reduce) (?:the )?(?:volume|sound)(?: (?:a bit|a little|a lot))?|(?:set |put |change |turn )?(?:the )?(?:volume|sound) (?:to |at )?(\d{1,3}|max|maximum|full|half|zero)(?: ?%| percent)?|(un)?mute (?:the )?(?:sound|audio|volume|music|media|speakers?)""") { m, _, kind ->
+            val w = m.value.lowercase()
+            val dir = m.groupValues.drop(1).take(5).firstOrNull { it.isNotBlank() }.orEmpty()
+            val set = m.groupValues[6]
+            val big = Regex("a lot|crank|pump").containsMatchIn(w)
+            val args = when {
+                w.contains("mute") -> obj("mute" to (m.groupValues[7].isBlank()).toString())
+                set.isNotBlank() -> obj("level" to when (set) { "max", "maximum", "full" -> "100"; "half" -> "50"; "zero" -> "0"; else -> set.toInt().coerceIn(0, 100).toString() })
+                dir in listOf("up", "louder", "increase", "raise") -> obj("change" to if (big) "25" else "10")
+                else -> obj("change" to if (big) "-25" else "-10")
+            }
+            val dev = host.deviceFor("media.volume", kind) ?: return@rule null
+            ({
+                val (o, s) = one("volume", PlannedAction(dev, "media.volume", args))
+                val level = o.str("level")?.toIntOrNull()
+                if (!o.ok) failed("volume", o, s) else Answer("volume", when {
+                    o.str("muted") == "true" -> pick("Muted.", "Sound off.")
+                    args.containsKey("mute") -> pick("Unmuted.", "Sound's back.")
+                    level != null -> pick("Volume at $level %.", "Now at $level %.")
+                    else -> pick("Done.", "Okay.")
+                }, s)
+            })
+        },
+        rule("nowplaying", """what(?:'s| is| song is) (?:this|that|playing|on)(?: (?:song|track|music|tune))?(?: (?:right )?now)?|what(?:'s| is) (?:this|that|the) (?:song|track|tune)(?: called)?|what am i (?:listening to|hearing)|what song (?:is )?(?:this|that|playing)|(?:which|what) song(?: is)? playing|who(?:'s| is) (?:this|singing|the artist)(?: song)?|name (?:of )?(?:this|that) song""") { _, _, kind ->
+            val dev = host.deviceFor("media.info", kind) ?: return@rule null
+            ({
+                val (o, s) = one("nowplaying", PlannedAction(dev, "media.info", JsonObject(emptyMap())))
+                val p = (o.data?.get("playing") as? JsonObject) ?: o.list("players").firstOrNull()
+                val title = p?.str("title")?.takeIf { it.isNotBlank() }
+                if (!o.ok) failed("nowplaying", o, s)
+                else if (title == null) Answer("nowplaying", pick("Nothing's playing.", "Nothing is playing right now."), s)
+                else {
+                    val by = p.str("artist")?.takeIf { it.isNotBlank() }?.let { " by $it" }.orEmpty()
+                    val app = p.str("app")?.takeIf { it.isNotBlank() }?.let { " on $it" }.orEmpty()
+                    val paused = if (p.str("state") == "paused") " (paused)" else ""
+                    Answer("nowplaying", "\"$title\"$by$app$paused.", s)
+                }
+            })
+        },
+        // Like / shuffle / repeat (owner: "like, repeat and shuffle for media playback, if available").
+        rule("music", """(?:like|love|heart|thumbs? up|favou?rite)(?: (?:this|the|that|current))? (?:song|track|video|tune)|(?:like|heart|thumbs? up) (?:it|this|this one)|thumbs? up|add (?:this|the|it|that)(?: song| track)? to (?:my )?(?:liked songs|likes|library|favou?rites)|(?:save|like) (?:this|it)(?: song| track)? (?:to|in) (?:my )?(?:liked songs|likes|library|favou?rites)|i (?:really )?(?:like|love) (?:this|that) (?:song|track)""") { _, _, kind ->
+            val dev = host.deviceFor("media.like", kind) ?: return@rule null
+            ({
+                val (o, s) = one("music", PlannedAction(dev, "media.like", JsonObject(emptyMap())))
+                if (!o.ok) failed("music", o, s) else Answer("music", o.str("note") ?: pick("Liked.", "Added to your likes.", "Liked it."), s)
+            })
+        },
+        rule("music", """(?:turn |switch |put )?(?:on|off)? ?shuffle(?: (?:on|off|mode))?(?: (?:my |the )?(?:music|songs|playlist|it))?|(?:turn|switch|put) (?:on|off) (?:the )?shuffle|shuffle (?:my |the |this )?(?:music|songs|playlist|it|play)|(?:stop|no) shuffl(?:e|ing)|play (?:in )?(?:random|shuffled?)(?: order)?""") { m, _, kind ->
+            val w = " " + m.value.lowercase() + " "
+            val on = when { Regex(" off | stop | no ").containsMatchIn(w) -> "false"; Regex(" on | play ").containsMatchIn(w) || "shuffle my" in w || "shuffle the" in w -> "true"; else -> "toggle" }
+            val dev = host.deviceFor("media.shuffle", kind) ?: return@rule null
+            ({
+                val (o, s) = one("music", PlannedAction(dev, "media.shuffle", obj("on" to on)))
+                if (!o.ok) failed("music", o, s) else Answer("music", when (on) { "false" -> pick("Shuffle off.", "No more shuffle."); "true" -> pick("Shuffling.", "Shuffle on."); else -> pick("Shuffle switched.", "Done.") }, s)
+            })
+        },
+        rule("music", """(?:put |set |turn )?(?:on )?(?:repeat|loop)(?: (?:on|off|one|all|mode))?(?: (?:this|the|that|current|my))?(?: song| track| one| playlist| album| music)?(?: (?:on|off|again|forever))?|(?:turn|switch) (?:on|off) (?:the )?(?:repeat|loop)(?:ing)?|(?:stop|no) (?:repeating|looping)|(?:play|put|leave|keep) (?:this|it|that)(?: song| track)? on (?:repeat|loop)|keep playing this(?: song| track)?""") { m, _, kind ->
+            val w = " " + m.value.lowercase() + " "
+            val mode = when {
+                Regex(" off | stop | no ").containsMatchIn(w) -> "off"
+                Regex(" playlist | album | all | music ").containsMatchIn(w) -> "all"
+                Regex(" this | that | it | song | track | one | current | keep ").containsMatchIn(w) -> "one"
+                else -> "toggle"
+            }
+            val dev = host.deviceFor("media.repeat", kind) ?: return@rule null
+            ({
+                val (o, s) = one("music", PlannedAction(dev, "media.repeat", obj("mode" to mode)))
+                if (!o.ok) failed("music", o, s) else Answer("music", when (mode) { "off" -> "Repeat off."; "one" -> pick("Repeating this one.", "On repeat."); "all" -> "Repeating all."; else -> "Repeat switched." }, s)
             })
         },
         rule("music", """(?:play )?(?:the )?next(?: song| track| one)?|skip(?: (?:this|the))?(?: song| track)?|(?:play )?(?:the )?previous(?: song| track| one)?|(?:go )?back (?:a|one) (?:song|track)|last (?:song|track)|pause(?: (?:the )?(?:music|song|video|playback|it))?|stop the music|(?:play|resume|unpause)(?: (?:the )?(?:music|song|playback|it))?|continue (?:the )?(?:music|song|playback)|play pause|play/pause""") { m, _, kind ->
@@ -681,6 +767,9 @@ class FastTasks internal constructor(private val host: Host) {
 
     companion object {
         /** The switches (Settings → Fast simple tasks), in that order. */
+        /** On by default on every device, model or not (Supervisor.fastOn). */
+        val EVERYWHERE = setOf("time", "calc", "timezone", "timerset", "timerview", "timerstop", "stopwatch", "alarmview", "alarmset",
+            "music", "volume", "nowplaying", "weather", "lock")
         val CATEGORIES = listOf(
             Category("time", "Time and date", listOf("What time is it?", "What's the date today?")),
             Category("places", "Location search", listOf("Pizza places nearby", "Which pharmacies are open near me?", "Is La Pronto open?")),
@@ -705,7 +794,9 @@ class FastTasks internal constructor(private val host: Host) {
             Category("usage", "Device usage", listOf("CPU usage", "What's using my memory?")),
             Category("url", "Open URL", listOf("Open youtube.com", "Go to wikipedia.org")),
             Category("clipboard", "Clipboard", listOf("Share my clipboard", "Send what I copied to the phone")),
-            Category("music", "Music (next, previous, play / pause)", listOf("Next song", "Pause", "Play", "Previous track")),
+            Category("music", "Music (next, previous, play / pause, like, shuffle, repeat)", listOf("Next song", "Pause", "Like this song", "Shuffle on", "Repeat this song")),
+            Category("volume", "Volume", listOf("Turn it up", "Volume to 40 %", "Mute the sound")),
+            Category("nowplaying", "What's playing", listOf("What's playing?", "What song is this?")),
             Category("openapp", "Open app", listOf("Open Firefox", "Launch Spotify")),
             Category("screenshot", "Screenshot", listOf("Take a screenshot")),
             Category("timezone", "Time in other places", listOf("What time is it in Tokyo?", "What's the time difference with New York?")),
@@ -746,7 +837,10 @@ class FastTasks internal constructor(private val host: Host) {
             return null
         }
 
-        private const val NAMES = """jav jav|jav|javy|jarvis|java|jeff|jay|you device"""
+        /** Jav's names as Whisper writes them, the "You Device" wake word too (owner: "Your device, …", "Yo, yo device", "Hey you device"). */
+        private const val NAMES = """jav jav|javy|jarvis|java|jaev|javi|jeff|jay jay|jay|jav|yo yo device|you device|your device|yo device|u device|ya device|you devices|youdevice|yudevice"""
+        private val FILLER = Regex("""(?i)(?:yeah|yes|yep|okay|ok|oh|um+|uh+|hmm+|so|well|right|alright|hey|hi|hello|please|thanks|thank you|there you go|wait)""")
+        private val LEAD_GREET = Regex("""^(?:hey|hi|hello|ok|okay|yo|yeah)\s*[,.!:]\s*""", RegexOption.IGNORE_CASE)
         private val LEAD = Regex("""^(?:(?:hey|hi|hello|ok|okay|yo)\s+)?(?:$NAMES)\b[\s,.!:]*""", RegexOption.IGNORE_CASE)
         // "Hey Bob, …" / "Ok Google: …": a greeting and one name before a comma or colon.
         private val LEAD_ANY = Regex("""^(?:$GREET)\s+(?:you\s+)?[\p{L}'-]+\s*[,.!:]\s*""", RegexOption.IGNORE_CASE)
@@ -803,7 +897,8 @@ class FastTasks internal constructor(private val host: Host) {
                 s = s.replace(Regex("""^(?:(?:hey|hi|hello|ok|okay|yo)\s+)?$n\b[\s,.!:]*""", RegexOption.IGNORE_CASE), "")
                     .replace(Regex("""\s*,?\s*\b$n\s*[.!?]*$""", RegexOption.IGNORE_CASE), "").trim()
             }
-            s = LEAD.replace(s, "").trim()
+            // Several in a row ("Hey, hey, Jay. You device."): until none is left.
+            repeat(4) { s = LEAD.replace(s, "").trim(); s = LEAD_GREET.replace(s, "").trim() }
             s = LEAD_ANY.replace(s, "").trim()
             if (!MESSAGE_BODY.containsMatchIn(s)) s = TAIL_NAME.replace(s, "").trim()
             s = TAIL_JAV.replace(s, "").trim()

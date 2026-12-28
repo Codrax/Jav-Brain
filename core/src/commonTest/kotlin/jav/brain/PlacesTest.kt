@@ -151,6 +151,33 @@ class FastTasksTest {
     })
     private fun jstr(e: kotlinx.serialization.json.JsonElement?) = (e as? kotlinx.serialization.json.JsonPrimitive)?.content
 
+    // Owner (2026-12-28): "You Device" not always picked up, several sentences, media like / shuffle / repeat, volume.
+    @kotlin.test.Test fun youDeviceAndMedia() = kotlinx.coroutines.runBlocking {
+        val cases = mapOf(
+            "Your device, sleep. Your device, put computer to sleep. Your device." to "sleep", "Hey, hey, Jay. You device. List my timers." to "timerview",
+            "Yeah. Yo, yo device. Next song." to "music", "Hey you device, pause" to "music", "Your device, what time is it?" to "time",
+            "youdevice, lock the screen" to "lock", "Jaev, next song" to "music", "List my timers." to "timerview",
+            "turn it up" to "volume", "turn the volume down a bit" to "volume", "louder" to "volume", "set the volume to 40%" to "volume",
+            "volume 30 percent" to "volume", "mute the sound" to "volume", "unmute the music" to "volume", "lower the volume" to "volume",
+            "what's playing" to "nowplaying", "what song is this" to "nowplaying", "what am I listening to" to "nowplaying",
+            "like this song" to "music", "add this to my liked songs" to "music", "thumbs up" to "music",
+            "shuffle my music" to "music", "turn off shuffle" to "music", "shuffle" to "music",
+            "repeat this song" to "music", "turn off repeat" to "music", "put it on repeat" to "music", "loop the playlist" to "music")
+        val wrong = cases.filter { (t, c) -> f.category(t) != c }.map { (t, c) -> "$t → ${f.category(t)} (want $c)" }
+        kotlin.test.assertEquals(emptyList(), wrong)
+        for (t in listOf("I like that", "I love it", "I'm gonna go to the store and see what happens.", "Hello, and welcome to the last episode.",
+                "Too long to type.", "mute yourself", "There you go."))
+            kotlin.test.assertEquals(null, f.category(t), t)
+        suspend fun sent(t: String): String { ran.clear(); kotlin.test.assertNotNull(f.answer(t, { true }), t); return ran.single() }
+        fun has(s: String, vararg kv: Pair<String, String>) = kv.forEach { (k, v) -> kotlin.test.assertTrue("\"$k\":\"$v\"" in s, "$k=$v in $s") }
+        has(sent("turn it up"), "change" to "10"); has(sent("turn it down a lot"), "change" to "-25"); has(sent("set the volume to 40%"), "level" to "40")
+        has(sent("mute the sound"), "mute" to "true"); has(sent("unmute the sound"), "mute" to "false")
+        has(sent("shuffle my music"), "on" to "true"); has(sent("turn off shuffle"), "on" to "false"); has(sent("shuffle"), "on" to "toggle")
+        has(sent("repeat this song"), "mode" to "one"); has(sent("turn off repeat"), "mode" to "off"); has(sent("loop the playlist"), "mode" to "all")
+        kotlin.test.assertTrue(sent("like this song").contains("media.like"))
+        kotlin.test.assertTrue(sent("Your device, sleep. Your device, put computer to sleep. Your device.").contains("sleep.now"))
+    }
+
     @kotlin.test.Test fun phrasings() = kotlinx.coroutines.runBlocking {
         val cases = mapOf(
             "9+10/2" to "calc", "9 + 10 / 2 =" to "calc", "(2+3)*4" to "calc", "calc 2^10" to "calc", "Call Mama" to "call",
