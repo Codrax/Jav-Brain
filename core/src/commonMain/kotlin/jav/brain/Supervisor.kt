@@ -75,14 +75,21 @@ class Supervisor(
     private suspend fun fitSystem(k: Knowledge, devices: List<DeviceInfo>): PromptBuilder.Fitted {
         val full = PromptBuilder.system(config, k, devices)
         lastFit?.let { (key, f) -> if (key == full) return f }
-        val f = PromptBuilder.fitted(config, k, devices) { t -> llm.countTokens(t).takeIf { it >= 0 } ?: ConversationMemory.estimate(t) }
+        // The device Jav runs on and Jav itself keep their hints longest (their actions are what's asked for most).
+        val here = config.deviceId
+        val keep = { d: DeviceInfo -> d.kind == "self" || (here.isNotBlank() && (d.name.equals(here, true) || d.model.equals(here, true) || d.uuid.equals(here, true))) }
+        val tried = mutableListOf<Int>()
+        val f = PromptBuilder.fitted(config, k, devices, keep = keep) { t ->
+            (llm.countTokens(t).takeIf { it >= 0 } ?: ConversationMemory.estimate(t)).also { tried += it }
+        }
         lastFit = full to f
         val level = if (f.fits) f.level else -1
         if (level != promptLevel) {
             promptLevel = level
             when {
                 level < 0 -> log(LogLevel.WARN, "the instructions don't fit the context window (${config.model.contextSize} tokens) even with the actions shortened: link fewer devices or use a larger context")
-                level > 0 -> log(LogLevel.INFO, "the device list is shortened to fit the context window (${f.tokens} of ${config.model.contextSize} tokens, level $level)")
+                level > 0 -> log(LogLevel.INFO, "the device list is shortened to fit the context window (${f.tokens} of ${config.model.contextSize} tokens, level $level; " +
+                    "levels tried: ${tried.joinToString(" / ")}; kept in full: ${devices.filter(keep).joinToString { it.name }.ifBlank { "none (this device \"$here\")" }})")
             }
         }
         return f

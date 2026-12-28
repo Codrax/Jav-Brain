@@ -76,6 +76,44 @@ class FastTasks internal constructor(private val host: Host) {
             { val f = cronFields(host.clock()); val d = "${DAYS[f[4]]}, ${f[2]} ${MONTHS[f[3] - 1]}"
               Answer("time", pick("Today is $d.", "It's $d.", "$d."), emptyList()) } },
 
+        // Alarms on the phone (owner: fast tasks for alarms; "tell me in how many hours it will ring"): Jav-DCM's alarm.*.
+        rule("alarmview", """(?:what|which)(?: are)?(?: my)?(?: upcoming| next| current)? alarms?(?: (?:do i have|have i got|are (?:set|on|there)|is set|i have|i've got))?(?: set)?(?: for (?:tomorrow|today|tonight|the morning))?|(?:show|list|check|tell me|read)(?: me)?(?: my| the| all(?: my)?)?(?: upcoming| next| current)? alarms?|when(?:'s| is| does| will)? (?:my |the )?(?:next )?alarm(?: (?:ring|go off|set for|for))?|what time(?: is| does) my (?:next )?alarm(?: set for| ring| go off)?|(?:do i have|have i got|is there|are there) (?:an? |any )?(?:upcoming )?alarms?(?: set)?(?: for (?:tomorrow|today|tonight|the morning))?|(?:my )?(?:upcoming |next )alarms?|my alarms|is my alarm (?:set|on)""") { _, _, kind ->
+            val dev = host.deviceFor("alarm.viewalarms", kind ?: "phone") ?: return@rule null
+            ({ viewAlarms(dev) })
+        },
+        rule("alarmset", """(?:set|create|make|add|put|schedule)(?: me| up)? (?:an? |my |the )?(?:new )?alarm(?: clock)? (?:for|at|to) (?:tomorrow (?:morning )?(?:at )?)?$A_TIME$A_WHEN$A_DAYS$A_LABEL|(?:wake me(?: up)?|get me up) (?:at|by|around) $A_TIME$A_WHEN$A_DAYS$A_LABEL|(?:an? )?alarm (?:for|at) $A_TIME$A_WHEN$A_DAYS$A_LABEL""") { m, _, kind ->
+            val dev = host.deviceFor("alarm.createalarm", kind ?: "phone") ?: return@rule null
+            val g = m.groupValues.drop(1).chunked(4).firstOrNull { it[0].isNotEmpty() } ?: return@rule null
+            val t = alarmTime(g[0], g[1]) ?: return@rule null
+            // "called gym every monday": the days after the label.
+            val (label, days) = splitDays(g[3], g[2])
+            ({ setAlarm(dev, t, alarmDays(days), label) })
+        },
+        rule("alarmset", """(?:set (?:an? |my )?alarm|wake me(?: up)?|alarm) (?:in|for) (\d{1,3}) (minutes?|mins?|hours?|hrs?)(?: from now)?$A_LABEL""") { m, _, kind ->
+            val dev = host.deviceFor("alarm.createalarm", kind ?: "phone") ?: return@rule null
+            val n = m.groupValues[1].toInt() * (if (m.groupValues[2].startsWith("h")) 60 else 1)
+            if (n <= 0 || n > 24 * 60) return@rule null
+            val (h, mi) = hm().let { (h0, m0) -> val t = (h0 * 60 + m0.toInt() + n) % 1440; t / 60 to t % 60 }
+            ({ setAlarm(dev, h to mi, "", m.groupValues[3]) })
+        },
+        rule("alarmdelete", """(?:delete|remove|cancel|turn off|switch off|disable|clear|get rid of) (?:all|every)(?: of)?(?: my| the)? alarms?""") { _, _, kind ->
+            val dev = host.deviceFor("alarm.deletealarm", kind ?: "phone") ?: return@rule null
+            ({ deleteAlarm(dev, null, "", all = true) })
+        },
+        rule("alarmdelete", """(?:delete|remove|cancel|turn off|switch off|disable|get rid of) (?:the |my )?(?:next )?(?:$A_TIME )?alarm(?: clock)?(?: (?:at|for) $A_TIME$A_WHEN)?(?: (?:called|named|labell?ed) (.+))?""") { m, _, kind ->
+            val dev = host.deviceFor("alarm.deletealarm", kind ?: "phone") ?: return@rule null
+            val v = m.groupValues
+            val t = (v[1].ifEmpty { v[2] }).takeIf { it.isNotEmpty() }?.let { alarmTime(it, v[3]) ?: return@rule null }
+            ({ deleteAlarm(dev, t, v[4].trim(), all = false) })
+        },
+        rule("alarmedit", """(?:change|move|push|reschedule|update|shift|switch) (?:my |the )?(?:next )?(?:$A_TIME )?alarm(?: (?:at|for|from) $A_TIME)?(?: (?:called|named) (.+?))? (?:to|until|till) $A_TIME$A_WHEN$A_DAYS""") { m, _, kind ->
+            val dev = host.deviceFor("alarm.editalarm", kind ?: "phone") ?: return@rule null
+            val v = m.groupValues
+            val old = (v[1].ifEmpty { v[2] }).takeIf { it.isNotEmpty() }?.let { alarmTime(it, "") ?: return@rule null }
+            val new = alarmTime(v[4], v[5], like = old) ?: return@rule null
+            ({ editAlarm(dev, old, v[3].trim(), new, v[6]) })
+        },
+
         // Calculations: only when the calculator reads it ("what is the capital of France" isn't one).
         // Just the expression (owner: "it should process stuff like 9+10/2"): digits, operators and math words only.
         rule("calc", """([-+(.\d][\d\s.,+\-*/x×÷^%()=]*[\d)%])\s*=?""") { m, _, _ ->
@@ -382,6 +420,117 @@ class FastTasks internal constructor(private val host: Host) {
         return Answer("checkemail", head + "\n" + read.joinToString("\n") { "• $it" }, steps)
     }
 
+    // ------------------------------------------------------------------ alarms
+
+    /** "7", "7:30", "7 30", "7am", "7.30 pm", "noon" + "in the evening" / "tonight" → (hour, minute); a bare 1–12 is the next one to come. */
+    private fun alarmTime(t: String, period: String, like: Pair<Int, Int>? = null): Pair<Int, Int>? {
+        val x = t.trim().lowercase()
+        if (x == "noon" || x == "midday") return 12 to 0
+        if (x == "midnight") return 0 to 0
+        val m = Regex("""^(\d{1,2})(?:[:.\s](\d{2}))?(?:\s*([ap])\s?\.?\s?m\.?)?$""").find(x) ?: return null
+        var h = m.groupValues[1].toInt(); val mi = m.groupValues[2].ifEmpty { "0" }.toInt()
+        if (h > 23 || mi > 59) return null
+        val ap = m.groupValues[3]; val p = period.lowercase()
+        when {
+            ap == "p" -> { if (h > 12) return null; if (h < 12) h += 12 }
+            ap == "a" -> { if (h > 12) return null; if (h == 12) h = 0 }
+            h > 12 || h == 0 -> {}
+            Regex("evening|tonight|afternoon|night").containsMatchIn(p) -> if (h < 12) h += 12
+            "morning" in p -> if (h == 12) h = 0
+            // "move my 7 am alarm to 8": the same half of the day as the old one.
+            like != null -> h = h % 12 + if (like.first >= 12) 12 else 0
+            else -> {   // "7": whichever of 07:00 and 19:00 comes first from now
+                val (nh, nm) = hm(); val now = nh * 60 + nm.toInt()
+                val a = (h % 12) * 60 + mi; val b = a + 720
+                fun ahead(v: Int) = (v - now + 1440) % 1440
+                if (ahead(b) < ahead(a)) h = h % 12 + 12 else h %= 12
+            }
+        }
+        return h to mi
+    }
+
+    /** A label that ends in repeat days ("gym every monday and friday") → (label, days); [days] already found wins. */
+    private fun splitDays(label: String, days: String): Pair<String, String> {
+        if (days.isNotBlank() || label.isBlank()) return label to days
+        val m = Regex("""\s+((?:every|each|on)\s+.+|daily|every ?day|weekdays|weekends)$""", RegexOption.IGNORE_CASE).find(label) ?: return label to days
+        return label.substring(0, m.range.first).trim() to m.groupValues[1]
+    }
+
+    /** The spoken days → what alarm.createalarm takes ("weekdays", "mon, wed"); empty = once. */
+    private fun alarmDays(d: String): String {
+        val x = d.lowercase()
+        return when {
+            x.isBlank() -> ""
+            Regex("every ?day|daily").containsMatchIn(x) -> "every day"
+            "weekday" in x -> "weekdays"
+            "weekend" in x -> "weekends"
+            else -> Regex("monday|tuesday|wednesday|thursday|friday|saturday|sunday").findAll(x).map { it.value.take(3) }.distinct().joinToString(", ")
+        }
+    }
+
+    private fun hhmm(t: Pair<Int, Int>) = t.first.toString().padStart(2, '0') + ":" + t.second.toString().padStart(2, '0')
+
+    /** "rings tomorrow at 07:00, in 2 hours 20 minutes" from a result with rings + in. */
+    private fun ringsText(o: JsonObject?) = o?.str("rings")?.let { r -> r + (o.str("in")?.let { ", in $it" } ?: "") }
+
+    private suspend fun viewAlarms(dev: String): Answer {
+        val (o, s) = one("alarmview", PlannedAction(dev, "alarm.viewalarms", JsonObject(emptyMap())))
+        if (!o.ok) return failed("alarmview", o, s)
+        val next = o.data?.get("next") as? JsonObject
+        if (next == null) return Answer("alarmview", pick("You have no alarms set.", "No alarms are set.", "There's no alarm set."), s)
+        val head = pick("Your next alarm rings ", "Next alarm: ", "Your next alarm is ") + ringsText(next) + "."
+        val others = o.list("setByJav").filter { it.str("time") != next.str("time") }
+        val more = if (others.isEmpty()) "" else "\n" + pick("I also set:", "Also set by me:") + "\n" + others.joinToString("\n") { a ->
+            "• " + listOfNotNull(a.str("time"), a.str("label"), a.str("repeats")?.takeIf { it != "once" }).joinToString(", ") + (a.str("in")?.let { ", in $it" } ?: "")
+        }
+        return Answer("alarmview", head + more, s)
+    }
+
+    private suspend fun setAlarm(dev: String, t: Pair<Int, Int>, days: String, label: String): Answer {
+        val (o, s) = one("alarmset", PlannedAction(dev, "alarm.createalarm", obj("time" to hhmm(t), "days" to days, "label" to label.trim(), "vibrate" to "")))
+        if (!o.ok) return failed("alarmset", o, s)
+        val r = ringsText(o.data)
+        val rep = o.str("repeats")?.takeIf { it != "once" }?.let { " ($it)" }.orEmpty()
+        return Answer("alarmset", (r?.let { pick("Alarm set: it rings $it", "Done, it rings $it", "Set. It rings $it") } ?: "Alarm set for ${hhmm(t)}") + "$rep.", s)
+    }
+
+    private suspend fun deleteAlarm(dev: String, t: Pair<Int, Int>?, label: String, all: Boolean): Answer {
+        var time = t?.let(::hhmm)
+        val steps = mutableListOf<Step>()
+        // "delete my alarm": the next one.
+        if (!all && time == null && label.isBlank()) {
+            val (v, s) = one("alarmdelete", PlannedAction(dev, "alarm.viewalarms", JsonObject(emptyMap())))
+            steps += s
+            if (!v.ok) return failed("alarmdelete", v, steps)
+            time = (v.data?.get("next") as? JsonObject)?.str("time") ?: return Answer("alarmdelete", "You have no alarms set.", steps)
+        }
+        val args = if (all) obj("all" to "true", "time" to "", "label" to "") else obj("time" to time.orEmpty(), "label" to label, "all" to "")
+        val (o, s) = one("alarmdelete", PlannedAction(dev, "alarm.deletealarm", args), steps.size)
+        steps += s
+        if (!o.ok) return failed("alarmdelete", o, steps)
+        return Answer("alarmdelete", when {
+            all -> pick("All your alarms are deleted.", "Deleted every alarm.")
+            time != null -> pick("Deleted the $time alarm.", "The $time alarm is gone.")
+            else -> "Deleted the alarm \"$label\"."
+        }, steps)
+    }
+
+    private suspend fun editAlarm(dev: String, old: Pair<Int, Int>?, label: String, new: Pair<Int, Int>, days: String): Answer {
+        var was = old?.let(::hhmm)
+        val steps = mutableListOf<Step>()
+        if (was == null && label.isBlank()) {
+            val (v, s) = one("alarmedit", PlannedAction(dev, "alarm.viewalarms", JsonObject(emptyMap())))
+            steps += s
+            if (!v.ok) return failed("alarmedit", v, steps)
+            was = (v.data?.get("next") as? JsonObject)?.str("time") ?: return Answer("alarmedit", "You have no alarms set.", steps)
+        }
+        val (o, s) = one("alarmedit", PlannedAction(dev, "alarm.editalarm", obj("time" to was.orEmpty(), "label" to label, "newTime" to hhmm(new),
+            "newLabel" to "", "days" to alarmDays(days))), steps.size)
+        steps += s
+        if (!o.ok) return failed("alarmedit", o, steps)
+        return Answer("alarmedit", (ringsText(o.data)?.let { pick("Moved: it rings $it", "Changed, it now rings $it") } ?: "Changed it to ${hhmm(new)}") + ".", steps)
+    }
+
     private suspend fun tell(text: String): Answer? {
         val d = host.tellAsked(text) ?: return null
         val outs = d.actions.map { host.run(it) }
@@ -457,7 +606,18 @@ class FastTasks internal constructor(private val host: Host) {
             Category("music", "Music (next, previous, play / pause)", listOf("Next song", "Pause", "Play", "Previous track")),
             Category("openapp", "Open app", listOf("Open Firefox", "Launch Spotify")),
             Category("screenshot", "Screenshot", listOf("Take a screenshot")),
+            Category("alarmview", "See alarms", listOf("What alarms do I have?", "When is my next alarm?")),
+            Category("alarmset", "Set alarm", listOf("Set an alarm for 7:30", "Wake me up at 6 am on weekdays", "Set an alarm in 20 minutes")),
+            Category("alarmedit", "Change alarm", listOf("Move my 7 am alarm to 8")),
+            Category("alarmdelete", "Delete alarm", listOf("Delete the 7:30 alarm", "Cancel my alarm")),
         )
+
+        // Alarm phrasings' pieces: a time ("7", "7:30", "7 30", "7 am", "noon"), when ("in the morning", "tonight", "tomorrow"),
+        // repeat days ("every day", "on weekdays", "on mondays and fridays"), a label ("called gym").
+        private const val A_TIME = """(noon|midday|midnight|\d{1,2}(?:[:.\s]\d{2})?(?:\s*[ap]\s?\.?\s?m\.?)?)"""
+        private const val A_WHEN = """(?:\s+(?:o'?clock\s+)?(?:tomorrow\s+)?((?:in the |this )(?:morning|evening|afternoon)|tonight|at night|tomorrow(?: morning| evening)?))?"""
+        private const val A_DAYS = """(?:\s+((?:every|each|on)\s+(?:day|weekday|weekdays|weekend|weekends|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?(?:(?:,|\s+and|\s*,\s*and)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?)*)|daily|every ?day|weekdays|weekends))?"""
+        private const val A_LABEL = """(?:\s+(?:called|named|labell?ed|with the label|for)\s+(.+?))?"""
         private val DAYS = listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
         private val MONTHS = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 

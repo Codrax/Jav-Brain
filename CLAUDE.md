@@ -501,3 +501,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   checks the prefix's size first ("the instructions are too long for the context window (N tokens of M)").
   Sizes are counted by the model (`Llm.countTokens`, native `countTokens`; the IdleLlm only while loaded, never loading it),
   else the cautious 3.2 characters a token; the fit is reused while the full prompt is unchanged.
+- Alarm fast tasks (owner, 2026-12-28: "what upcoming alarms do I have" went to the calendar): FastTasks categories alarmview /
+  alarmset / alarmedit / alarmdelete (the phone's `alarm.*`). Answers say when it rings and in how long. A bare "7" is whichever
+  of 07:00 / 19:00 comes first ("move my 7 am alarm to 8" keeps the old one's half of the day); "in the evening" / "tonight"
+  / "am" / "pm" decide; "cancel my alarm" = the next one. Prompt fitting levels 4–5 keep the hints of the device Jav runs on
+  (`config.deviceId`) and Jav itself while every other device is names only (the phone's model guessed calendar without them).

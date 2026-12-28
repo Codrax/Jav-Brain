@@ -8,23 +8,40 @@ object PromptBuilder {
      * then the hints lose their "For:" phrases, then their results, then everything but the names.
      */
     suspend fun fitted(cfg: BrainConfig, knowledge: Knowledge, devices: List<DeviceInfo>, room: Int = 1_200,
+                       keep: (DeviceInfo) -> Boolean = { false },
                        count: suspend (String) -> Int = { ConversationMemory.estimate(it) }): Fitted {
         val limit = cfg.model.contextSize - cfg.model.maxTokens - room
         var last = ""
         var tokens = 0
-        for (level in 0..4) {
-            last = system(cfg, knowledge, devices, level)
+        for (level in 0..MAX_LEVEL) {
+            last = system(cfg, knowledge, devices, level, keep)
             tokens = count(last)
             if (cfg.model.contextSize <= 0 || tokens <= limit) return Fitted(last, level, true, tokens)
         }
-        return Fitted(last, 4, false, tokens)
+        return Fitted(last, MAX_LEVEL, false, tokens)
+    }
+
+    /**
+     * 0 = every action in full; 1 = an action already described on another device by name only; 2 = no "For:"; 3 = no
+     * "-> result"; then everything by name only except the [keep] devices (the one the owner talks to, Jav itself: the
+     * phone's model picked the calendar for "what alarms do I have" with names alone): 4 = theirs in full, 5 = theirs
+     * without "-> result"; 6 = names only.
+     */
+    const val MAX_LEVEL = 6
+
+    /** The [ActionHints.describe] detail for [d]'s actions at [level] (1 = full … 4 = name), 0 = full without dedupe. */
+    private fun detailFor(level: Int, d: DeviceInfo, keep: (DeviceInfo) -> Boolean) = when {
+        level <= 3 -> level
+        level == 4 -> if (keep(d)) 1 else 4
+        level == 5 -> if (keep(d)) 3 else 4
+        else -> 4
     }
 
     /** [tokens]: counted by the model when it could, else estimated. */
     class Fitted(val text: String, val level: Int, val fits: Boolean, val tokens: Int)
 
     /** [level]: 0 = every action in full; 1+ = an action already described on another device by name only; 2+ = see [ActionHints.describe]. */
-    fun system(cfg: BrainConfig, knowledge: Knowledge, devices: List<DeviceInfo>, level: Int = 0): String = buildString {
+    fun system(cfg: BrainConfig, knowledge: Knowledge, devices: List<DeviceInfo>, level: Int = 0, keep: (DeviceInfo) -> Boolean = { false }): String = buildString {
         val owner = cfg.ownerName.ifBlank { "the owner" }
         appendLine("You are ${cfg.name}, a voice assistant living on $owner's devices.")
         // The 2B mixed them up both ways: "what's my name?" → "My name is Codrut", "what's your name?" → "Codrut".
@@ -85,11 +102,13 @@ object PromptBuilder {
                 (if (level > 0) ". An action named again without details takes the same arguments as where it's described:" else ":"))
             val described = HashSet<String>()
             for (d in usable) {
+                val detail = detailFor(level, d, keep)
                 val acts = d.actions.filter { it !in ActionHints.hidden }.map { a ->
                     when {
-                        level == 0 -> ActionHints.describe(a)
+                        detail == 0 -> ActionHints.describe(a)
+                        detail >= 4 -> a
                         !described.add(a) -> a
-                        else -> ActionHints.describe(a, level - 1)
+                        else -> ActionHints.describe(a, detail - 1)
                     }
                 }
                 val what = if (d.kind == "self") "you yourself" else if (d.kind == "Jav") {

@@ -134,6 +134,8 @@ class FastTasksTest {
             return when (a.action) {
                 "math.calc" -> ActionOutcome(a.device, a.action, true, kotlinx.serialization.json.buildJsonObject { put("result", kotlinx.serialization.json.JsonPrimitive(MathEval.calc(jstr(a.args["expression"])!!))) })
                 "email.viewemails" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"emails":[{"id":"g:1","from":"Ana <a@x.ro>","subject":"Lunch"},{"id":"g:2","from":"Bob","subject":"Invoice"}]}""") as kotlinx.serialization.json.JsonObject)
+                "alarm.viewalarms" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"next":{"time":"07:00","rings":"tomorrow at 07:00","in":"2 hours 20 minutes"},"setByJav":[{"time":"07:00","repeats":"once","in":"2 hours 20 minutes"},{"time":"09:00","label":"gym","repeats":"weekends","in":"4 days 4 hours"}]}""") as kotlinx.serialization.json.JsonObject)
+                "alarm.createalarm" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"set":"${jstr(a.args["time"])}","repeats":"once","rings":"today at ${jstr(a.args["time"])}","in":"3 hours"}""") as kotlinx.serialization.json.JsonObject)
                 "email.read" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"email":{"subject":"S ${jstr(a.args["email"])}","from":"Ana","text":"Hello there"}}""") as kotlinx.serialization.json.JsonObject)
                 else -> ActionOutcome(a.device, a.action, true)
             }
@@ -159,17 +161,37 @@ class FastTasksTest {
             "stop recording" to "recordstop", "am I still recording" to "recordstatus", "transcribe my latest voice note" to "transcribe",
             "lock the screen" to "lock", "put the computer to sleep" to "sleep", "shut down the computer" to "poweroff", "CPU usage" to "usage",
             "share my clipboard" to "clipboard", "find the file called invoice" to "filesearch", "open report.pdf" to "fileopen",
-            "check my texts on the phone" to "checksms")
+            "check my texts on the phone" to "checksms",
+            // Alarms (owner: "What upcoming alarms do I have" went to the calendar).
+            "What upcoming alarms do I have?" to "alarmview", "what alarms do I have" to "alarmview", "when is my next alarm" to "alarmview",
+            "do I have an alarm set for tomorrow" to "alarmview", "show my alarms" to "alarmview", "what time is my alarm set for" to "alarmview",
+            "set an alarm for 7:30" to "alarmset", "set an alarm for 7.30 am" to "alarmset", "wake me up at 6 am on weekdays" to "alarmset",
+            "set an alarm in 20 minutes" to "alarmset", "alarm for 6 tomorrow morning" to "alarmset", "set an alarm for tomorrow at 7" to "alarmset",
+            "set an alarm at 9 called gym every monday and friday" to "alarmset",
+            "delete the 7:30 alarm" to "alarmdelete", "cancel my alarm" to "alarmdelete", "delete all my alarms" to "alarmdelete",
+            "turn off the alarm at 6" to "alarmdelete", "move my 7 am alarm to 8" to "alarmedit", "change my alarm to 8:15" to "alarmedit")
         val wrong = cases.filter { (t, c) -> f.category(t) != c }.map { (t, c) -> "$t → ${f.category(t)} (want $c)" }
         kotlin.test.assertEquals(emptyList(), wrong)
         for (t in listOf("what is the capital of France", "open the settings", "tell me a joke", "what time does the shop open tomorrow", "call it a day",
                 "how do I open a file", "play some jazz on spotify", "I think the time is right", "0722-123-456", "27/12/2026",
-                "call it a day", "call me later", "what do you call a baby goat"))
+                "call it a day", "call me later", "what do you call a baby goat", "what is an alarm clock", "set the table for 7"))
             kotlin.test.assertEquals(null, f.category(t), t)
         val a = f.answer("what is 15 times 23", { true })!!
         kotlin.test.assertTrue("345" in a.say, a.say)
         val b = f.answer("9+10/2", { true })!!
         kotlin.test.assertTrue("14" in b.say, b.say)
+        // Alarms: when it rings and how long until then; what's sent to the phone.
+        val v = f.answer("What upcoming alarms do I have?", { true })!!
+        kotlin.test.assertTrue("tomorrow at 07:00, in 2 hours 20 minutes" in v.say && "09:00, gym, weekends, in 4 days 4 hours" in v.say, v.say)
+        ran.clear(); val st = f.answer("set an alarm for 7:30 pm called gym every monday and friday", { true })!!
+        kotlin.test.assertTrue("in 3 hours" in st.say, st.say)
+        kotlin.test.assertTrue(ran.single().contains("\"time\":\"19:30\"") && ran.single().contains("\"days\":\"mon, fri\"") && ran.single().contains("\"label\":\"gym\""), ran.single())
+        ran.clear(); f.answer("wake me up at 6 am on weekdays", { true })
+        kotlin.test.assertTrue(ran.single().contains("\"time\":\"06:00\"") && ran.single().contains("\"days\":\"weekdays\""), ran.single())
+        ran.clear(); f.answer("cancel my alarm", { true })
+        kotlin.test.assertEquals(2, ran.size); kotlin.test.assertTrue(ran[1].contains("alarm.deletealarm") && ran[1].contains("\"time\":\"07:00\""), ran.toString())
+        ran.clear(); f.answer("move my 7 am alarm to 8:15", { true })
+        kotlin.test.assertTrue(ran.single().contains("\"time\":\"07:00\"") && ran.single().contains("\"newTime\":\"08:15\""), ran.single())
         kotlin.test.assertEquals("Mama", FastTasks.callTarget("Hey Jav, call Mama please"))
         kotlin.test.assertEquals("Ana", FastTasks.callTarget("give Ana a call"))
         kotlin.test.assertEquals(null, FastTasks.callTarget("call it a day"))

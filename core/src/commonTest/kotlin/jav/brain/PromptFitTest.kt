@@ -44,6 +44,21 @@ class PromptFitTest {
         assertEquals(PromptBuilder.system(cfg(8_192), facts, few), f.text)
     }
 
+    @Test fun theOwnersDeviceKeepsItsHintsLongest() {
+        // Names alone for everything else, but the phone's alarm hint stays (its model picked the calendar for alarms without it).
+        val phone = DeviceInfo("p", "S23", "android", true, actions = listOf("alarm.viewalarms", "calendar.viewevents"))
+        val pc = DeviceInfo("c", "codrut-desktop", "linux", true, actions = listOf("weather.get", "calendar.viewevents"))
+        val keep = { d: DeviceInfo -> d.name == "S23" }
+        val l4 = PromptBuilder.system(cfg(8_192), facts, listOf(pc, phone), 4, keep)
+        assertTrue(ActionHints.describe("alarm.viewalarms") in l4, l4)
+        assertTrue(ActionHints.describe("calendar.viewevents") in l4)
+        assertTrue(ActionHints.describe("weather.get") !in l4 && "weather.get" in l4)
+        val l5 = PromptBuilder.system(cfg(8_192), facts, listOf(pc, phone), 5, keep)
+        assertTrue(ActionHints.describe("alarm.viewalarms", 2) in l5, l5)
+        val l6 = PromptBuilder.system(cfg(8_192), facts, listOf(pc, phone), 6, keep)
+        assertTrue(ActionHints.describe("alarm.viewalarms", 2) !in l6 && "alarm.viewalarms" in l6)
+    }
+
     @Test fun shorterHints() {
         assertEquals("weather.get(place: a city, or empty for the owner's home -> now and the next 7 days)", ActionHints.describe("weather.get", 1))
         assertEquals("weather.get(place: a city, or empty for the owner's home)", ActionHints.describe("weather.get", 2))
