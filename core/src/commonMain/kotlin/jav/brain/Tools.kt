@@ -78,6 +78,9 @@ object ActionHints {
         "calendar.createevent" to listOf("title", "start", "end", "location", "notes", "reminders", "calendar"),
         "calendar.editevent" to listOf("event", "calendar", "title", "start", "end", "location", "notes", "move_to", "reminders", "add_reminders", "remove_reminders"),
         "calendar.deleteevent" to listOf("event", "calendar"), "android.deletetask" to listOf("task", "list"),
+        // The phone's alarms (Jav-DCM Alarms.kt): through the clock app.
+        "alarm.createalarm" to listOf("time", "label", "days", "vibrate"), "alarm.editalarm" to listOf("time", "label", "newTime", "newLabel", "days"),
+        "alarm.deletealarm" to listOf("time", "label", "all"),
         // The CalDAV server's tasks (Jav-Caldav): the same as Tasks.org's on the phone.
         "tasks.createtask" to listOf("title", "due", "reminder", "notes", "priority", "list"), "tasks.viewtasks" to listOf("search", "done", "list"),
         "tasks.edittask" to listOf("task", "list", "title", "due", "reminder", "notes", "priority", "move_to"), "tasks.completetask" to listOf("task", "done", "list"),
@@ -210,6 +213,10 @@ object ActionHints {
         "calendar.createevent" to "title; start: YYYY-MM-DD for all day, YYYY-MM-DDTHH:MM for a time (from Now); end: only if said (default 1 hour / that day); location, notes: only if said; reminders: how long before, e.g. 10m, 1h, 1d (several with commas), only if said; calendar: only if named, else empty (the default one)",
         "calendar.editevent" to "event: its title as said; calendar: only if named; then only what changes: title, start, end, location, notes (none clears), move_to (another calendar); reminders: replace them all (none = remove all); add_reminders: more, e.g. 1h; remove_reminders: those, or all. Empty = unchanged",
         "calendar.deleteevent" to "event: its title as said; calendar: only if named, else empty",
+        "alarm.viewalarms" to "-> the next alarm (any clock app) and the alarms you set; the clock's other alarms can't be read. For: what alarms do I have, when is my alarm, am I up early tomorrow",
+        "alarm.createalarm" to "time: HH:MM, 24 h (\"7 am\" = 07:00; \"in 20 minutes\" = Now + 20 min); label: only if said; days: only for a repeating one (mon, tue … or weekdays / weekends / every day), else empty; vibrate: empty -> sets it in the clock app. For: set an alarm, wake me up at, alarm for",
+        "alarm.editalarm" to "time: the alarm's current time (HH:MM) or empty; label: its label if that's how it was named; newTime, newLabel, days: only what changes (days \"once\" = no longer repeats) -> the old one deleted, the new one set. For: move my alarm to, change the alarm",
+        "alarm.deletealarm" to "time: HH:MM of the alarm, or label: its name, or all: true for every alarm (only if said) -> deleted in the clock app. For: delete / remove / cancel my alarm, turn off the 7 o'clock alarm",
         "download.start" to "url: the file's own address (from web.read's \"Download links\", never a web page or a made-up link), or pictures / picture:N (the last search's pictures); to: a folder, only if the owner names one (else empty: Downloads). Starts it in the background -> done, or its progress (size, speed): then say it's downloading; you'll be told when it ends",
         "download.status" to "id: empty for all -> each download's progress",
         "voice.record" to "folder: only if the owner names one (else empty: the Voice Notes folder). Starts recording a voice note on that device (one at a time) -> its file. For: start recording, record a voice note / memo (on the device the owner is on unless another is named)",
