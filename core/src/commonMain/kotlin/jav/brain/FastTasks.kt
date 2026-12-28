@@ -838,7 +838,7 @@ class FastTasks internal constructor(private val host: Host) {
         }
 
         /** Jav's names as Whisper writes them, the "You Device" wake word too (owner: "Your device, …", "Yo, yo device", "Hey you device"). */
-        private const val NAMES = """jav jav|javy|jarvis|java|jaev|javi|jeff|jay jay|jay|jav|yo yo device|you device|your device|yo device|u device|ya device|you devices|youdevice|yudevice"""
+        private const val NAMES = """jav jav|javy|jarvis|java|jaev|javi|jeff|jay jay|jay|jav|(?:yo yo|you're|youre|your|you|yo|yu|ya|u)\s*-?\s*devi[cs]e?s?"""
         private val FILLER = Regex("""(?i)(?:yeah|yes|yep|okay|ok|oh|um+|uh+|hmm+|so|well|right|alright|hey|hi|hello|please|thanks|thank you|there you go|wait)""")
         private val LEAD_GREET = Regex("""^(?:hey|hi|hello|ok|okay|yo|yeah)\s*[,.!:]\s*""", RegexOption.IGNORE_CASE)
         private val LEAD = Regex("""^(?:(?:hey|hi|hello|ok|okay|yo)\s+)?(?:$NAMES)\b[\s,.!:]*""", RegexOption.IGNORE_CASE)

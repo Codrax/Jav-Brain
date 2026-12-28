@@ -829,6 +829,14 @@ class Supervisor(
                 final.isBlank() -> { update(turnId) { it.copy(status = "dropped (empty transcript)") }; _state.value = "idle"; return }
                 else -> {
                     log(LogLevel.INFO, "transcript differs, deciding again: \"$final\"")
+                    // The live words weren't a fast task but the transcript is (owner: "Your device next song." went to the
+                    // model): drop the model's turn and answer it the fast way.
+                    if (u.attachments.isEmpty() && fast.category(final)?.let(::fastOn) == true) {
+                        _turns.update { l -> l.filter { it.id != turnId } }; u.turnId = 0L
+                        u.heard = final
+                        if (runFast(u, final)) { u.sessionId?.let { addressedIn += it }; return }
+                        u.turnId = turnId; record(Turn(turnId, u.sessionId, final, u.source, "thinking", startedAt = t0, from = u.from))
+                    }
                     text = final
                     u.heard = final
                     update(turnId) { it.copy(input = final, source = "live → transcript") }
@@ -1006,6 +1014,11 @@ class Supervisor(
             if (f.isBlank() || fast.category(f)?.let(::fastOn) != true) return false
             text = f; u.heard = f
         }
+        return runFast(u, text)
+    }
+
+    /** Runs [text] as a fast task (already matched and switched on); false = no device for it, the model takes it. */
+    private suspend fun runFast(u: Utterance, text: String): Boolean {
         refreshDevices(force = false)
         heardOnNow = u.deviceId; heardTextNow = text
         val t0 = clock()

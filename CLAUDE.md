@@ -527,3 +527,6 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   `FastTasks.EVERYWHERE` (time, calc, timezone, timers, stopwatch, alarm view / set, music, volume, now playing, weather,
   lock) is on by default on every device. New categories volume (`media.volume`: up / down / to N % / mute) and nowplaying
   (`media.info`); music also does like / shuffle / repeat (`media.like` / `shuffle` / `repeat`).
+- **A transcript that turns out to be a fast task** (owner, 2026-12-28: "Your device next song." went to the model): the live words
+  start the model; when the final transcript differs and is a switched-on fast task, the model's turn is dropped and it runs the
+  fast way (`runFast`). NAMES takes every "you / your / you're / yo / u device(s)" spelling (also "devise").

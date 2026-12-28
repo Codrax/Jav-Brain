@@ -162,7 +162,10 @@ class FastTasksTest {
             "what's playing" to "nowplaying", "what song is this" to "nowplaying", "what am I listening to" to "nowplaying",
             "like this song" to "music", "add this to my liked songs" to "music", "thumbs up" to "music",
             "shuffle my music" to "music", "turn off shuffle" to "music", "shuffle" to "music",
-            "repeat this song" to "music", "turn off repeat" to "music", "put it on repeat" to "music", "loop the playlist" to "music")
+            "repeat this song" to "music", "turn off repeat" to "music", "put it on repeat" to "music", "loop the playlist" to "music",
+            "Your device next song." to "music", "Your device. Next song." to "music", "You're device, next song" to "music",
+            "Your devices next song" to "music", "You devise, pause" to "music", "Hey your device what time is it" to "time",
+            "Next song, your device." to "music", "Ok your device, next song" to "music")
         val wrong = cases.filter { (t, c) -> f.category(t) != c }.map { (t, c) -> "$t → ${f.category(t)} (want $c)" }
         kotlin.test.assertEquals(emptyList(), wrong)
         for (t in listOf("I like that", "I love it", "I'm gonna go to the store and see what happens.", "Hello, and welcome to the last episode.",

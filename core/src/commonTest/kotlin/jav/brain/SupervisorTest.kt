@@ -126,6 +126,23 @@ class SupervisorTest {
         assertEquals(2, llm.prompts.size)
     }
 
+    // Owner: "Your device next song." went to the model: the live words weren't a fast task, the transcript was.
+    @Test fun transcriptThatIsAFastTaskSkipsTheModel() = runBlocking {
+        val llm = FakeLlm { """{"addressed": true, "say": "Model.", "actions": [], "then": "end"}""" }
+        val out = FakeOutput()
+        val b = brain(llm, out = out, config = BrainConfig(fastTasks = mapOf("time" to true)))
+        b.onEvent(BrainEvent("session", "s1", event = "wake"))
+        b.onEvent(BrainEvent("live", "s1", text = "Your device what time is"))
+        b.onEvent(BrainEvent("session", "s1", event = "speech_end"))
+        delay(100)
+        b.onEvent(BrainEvent("transcript", "s1", text = "Your device, what time is it?"))
+        withTimeout(5_000) { while (out.said.isEmpty()) delay(10) }
+        delay(100)
+        assertTrue(out.said.single() != "Model.", out.said.toString())
+        assertEquals("fast simple task: time", b.turns.value.first().decision?.reasoning)
+        assertEquals(1, b.turns.value.size)
+    }
+
     @Test fun ownVoiceIsIgnored() = runBlocking {
         val llm = FakeLlm { """{"addressed": true, "say": "x", "actions": [], "then": "listen"}""" }
         val b = brain(llm)
