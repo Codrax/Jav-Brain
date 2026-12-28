@@ -506,3 +506,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   of 07:00 / 19:00 comes first ("move my 7 am alarm to 8" keeps the old one's half of the day); "in the evening" / "tonight"
   / "am" / "pm" decide; "cancel my alarm" = the next one. Prompt fitting levels 4–5 keep the hints of the device Jav runs on
   (`config.deviceId`) and Jav itself while every other device is names only (the phone's model guessed calendar without them).
+- Alarm dates (owner, 2026-12-28): `alarmSpec` takes a request apart in any order (time, part of day, a day once, repeats only
+  when said: "every monday", "on mondays", "weekdays"; "on monday" = once; a label); anything left = the model's. A bare hour
+  with a later day = the morning. Args `date` / `repeat` (createalarm), `newDate` / `repeat` (editalarm).
+- Why the PC's first alarm try failed (2026-12-28): its installed brain predated the alarm argument keys, so the grammar let the
+  model send `{}`. An action with arguments belongs in `ActionHints.stringArgs`.

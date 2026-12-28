@@ -167,7 +167,8 @@ class FastTasksTest {
             "do I have an alarm set for tomorrow" to "alarmview", "show my alarms" to "alarmview", "what time is my alarm set for" to "alarmview",
             "set an alarm for 7:30" to "alarmset", "set an alarm for 7.30 am" to "alarmset", "wake me up at 6 am on weekdays" to "alarmset",
             "set an alarm in 20 minutes" to "alarmset", "alarm for 6 tomorrow morning" to "alarmset", "set an alarm for tomorrow at 7" to "alarmset",
-            "set an alarm at 9 called gym every monday and friday" to "alarmset",
+            "set an alarm at 9 called gym every monday and friday" to "alarmset", "set an alarm for 7 tomorrow" to "alarmset",
+            "wake me up at 6 on monday" to "alarmset", "set an alarm for 6:30 on the 5th" to "alarmset",
             "delete the 7:30 alarm" to "alarmdelete", "cancel my alarm" to "alarmdelete", "delete all my alarms" to "alarmdelete",
             "turn off the alarm at 6" to "alarmdelete", "move my 7 am alarm to 8" to "alarmedit", "change my alarm to 8:15" to "alarmedit")
         val wrong = cases.filter { (t, c) -> f.category(t) != c }.map { (t, c) -> "$t → ${f.category(t)} (want $c)" }
@@ -185,13 +186,28 @@ class FastTasksTest {
         kotlin.test.assertTrue("tomorrow at 07:00, in 2 hours 20 minutes" in v.say && "09:00, gym, weekends, in 4 days 4 hours" in v.say, v.say)
         ran.clear(); val st = f.answer("set an alarm for 7:30 pm called gym every monday and friday", { true })!!
         kotlin.test.assertTrue("in 3 hours" in st.say, st.say)
-        kotlin.test.assertTrue(ran.single().contains("\"time\":\"19:30\"") && ran.single().contains("\"days\":\"mon, fri\"") && ran.single().contains("\"label\":\"gym\""), ran.single())
-        ran.clear(); f.answer("wake me up at 6 am on weekdays", { true })
-        kotlin.test.assertTrue(ran.single().contains("\"time\":\"06:00\"") && ran.single().contains("\"days\":\"weekdays\""), ran.single())
+        kotlin.test.assertTrue(ran.single().contains("\"time\":\"19:30\"") && ran.single().contains("\"repeat\":\"mon, fri\"") && ran.single().contains("\"label\":\"gym\""), ran.single())
+        // Owner: no repeats unless asked; a day said = that day, once; never both.
+        suspend fun sent(t: String): String { ran.clear(); kotlin.test.assertNotNull(f.answer(t, { true }), t); return ran.single() }
+        fun has(s: String, vararg kv: Pair<String, String>) = kv.forEach { (k, v) -> kotlin.test.assertTrue("\"$k\":\"$v\"" in s, "$k=$v in $s") }
+        has(sent("wake me up at 6 am on weekdays"), "time" to "06:00", "repeat" to "weekdays", "date" to "")
+        has(sent("set an alarm for 7:30 am"), "time" to "07:30", "repeat" to "", "date" to "", "label" to "")
+        has(sent("set an alarm for 7 tomorrow"), "time" to "07:00", "date" to "tomorrow", "repeat" to "")
+        has(sent("set an alarm for tomorrow at 6:15"), "time" to "06:15", "date" to "tomorrow")
+        has(sent("wake me up at 6 on monday"), "time" to "06:00", "date" to "monday", "repeat" to "")
+        has(sent("set an alarm for 8 am on mondays"), "time" to "08:00", "repeat" to "mon", "date" to "")
+        has(sent("set an alarm for 9 on the 3rd of january"), "time" to "09:00", "date" to "the 3rd of january")
+        has(sent("set an alarm at 10 pm on 2027-01-05 called flight"), "time" to "22:00", "date" to "2027-01-05", "label" to "flight")
+        has(sent("set an alarm for 7 tomorrow morning"), "time" to "07:00", "date" to "tomorrow")
+        has(sent("set an alarm for 8 tonight"), "time" to "20:00", "date" to "today")
+        has(sent("set an alarm for 7 every day"), "repeat" to "every day", "date" to "")
+        kotlin.test.assertEquals(null, f.category("set an alarm for 7 every monday tomorrow"))
+        kotlin.test.assertEquals(null, f.category("set an alarm on monday"))
         ran.clear(); f.answer("cancel my alarm", { true })
         kotlin.test.assertEquals(2, ran.size); kotlin.test.assertTrue(ran[1].contains("alarm.deletealarm") && ran[1].contains("\"time\":\"07:00\""), ran.toString())
         ran.clear(); f.answer("move my 7 am alarm to 8:15", { true })
         kotlin.test.assertTrue(ran.single().contains("\"time\":\"07:00\"") && ran.single().contains("\"newTime\":\"08:15\""), ran.single())
+        has(sent("move my 7 am alarm to 8 on friday"), "time" to "07:00", "newTime" to "08:00", "newDate" to "friday", "repeat" to "")
         kotlin.test.assertEquals("Mama", FastTasks.callTarget("Hey Jav, call Mama please"))
         kotlin.test.assertEquals("Ana", FastTasks.callTarget("give Ana a call"))
         kotlin.test.assertEquals(null, FastTasks.callTarget("call it a day"))
