@@ -134,6 +134,12 @@ class FastTasksTest {
             return when (a.action) {
                 "math.calc" -> ActionOutcome(a.device, a.action, true, kotlinx.serialization.json.buildJsonObject { put("result", kotlinx.serialization.json.JsonPrimitive(MathEval.calc(jstr(a.args["expression"])!!))) })
                 "email.viewemails" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"emails":[{"id":"g:1","from":"Ana <a@x.ro>","subject":"Lunch"},{"id":"g:2","from":"Bob","subject":"Invoice"}]}""") as kotlinx.serialization.json.JsonObject)
+                "time.in" -> placeTime(jstr(a.args["place"])!!, 1_798_390_000_000L)!!.let { t -> ActionOutcome(a.device, a.action, true, kotlinx.serialization.json.buildJsonObject {
+                    put("place", kotlinx.serialization.json.JsonPrimitive(t.place)); put("time", kotlinx.serialization.json.JsonPrimitive(t.time))
+                    put("day", kotlinx.serialization.json.JsonPrimitive(t.day)); put("difference", kotlinx.serialization.json.JsonPrimitive(t.diffText())) }) }
+                "timer.settimer" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"length":"10 min","left":"10 min"}""") as kotlinx.serialization.json.JsonObject)
+                "timer.viewtimers" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"timers":[{"label":"pasta","left":"4 min 10 s","endsAt":"05:40:12"}]}""") as kotlinx.serialization.json.JsonObject)
+                "stopwatch.status" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"running":true,"time":"1:05.0","laps":["lap 1: 0:30.0"]}""") as kotlinx.serialization.json.JsonObject)
                 "alarm.viewalarms" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"next":{"time":"07:00","rings":"tomorrow at 07:00","in":"2 hours 20 minutes"},"setByJav":[{"time":"07:00","repeats":"once","in":"2 hours 20 minutes"},{"time":"09:00","label":"gym","repeats":"weekends","in":"4 days 4 hours"}]}""") as kotlinx.serialization.json.JsonObject)
                 "alarm.createalarm" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"set":"${jstr(a.args["time"])}","repeats":"once","rings":"today at ${jstr(a.args["time"])}","in":"3 hours"}""") as kotlinx.serialization.json.JsonObject)
                 "email.read" -> ActionOutcome(a.device, a.action, true, BrainJson.parseToJsonElement("""{"email":{"subject":"S ${jstr(a.args["email"])}","from":"Ana","text":"Hello there"}}""") as kotlinx.serialization.json.JsonObject)
@@ -170,7 +176,16 @@ class FastTasksTest {
             "set an alarm at 9 called gym every monday and friday" to "alarmset", "set an alarm for 7 tomorrow" to "alarmset",
             "wake me up at 6 on monday" to "alarmset", "set an alarm for 6:30 on the 5th" to "alarmset",
             "delete the 7:30 alarm" to "alarmdelete", "cancel my alarm" to "alarmdelete", "delete all my alarms" to "alarmdelete",
-            "turn off the alarm at 6" to "alarmdelete", "move my 7 am alarm to 8" to "alarmedit", "change my alarm to 8:15" to "alarmedit")
+            "turn off the alarm at 6" to "alarmdelete", "move my 7 am alarm to 8" to "alarmedit", "change my alarm to 8:15" to "alarmedit",
+            // Timers, the stopwatch, the time elsewhere (owner).
+            "set a timer for 10 minutes" to "timerset", "start a 5 minute timer" to "timerset", "timer for 1 hour and 30 minutes" to "timerset",
+            "set a timer for half an hour" to "timerset", "10 minute timer for the pasta" to "timerset", "set a 90 second timer" to "timerset",
+            "how much time is left on my timer" to "timerview", "check my timers" to "timerview", "how long is left" to "timerview",
+            "stop the timer" to "timerstop", "cancel the pasta timer" to "timerstop", "stop all timers" to "timerstop",
+            "start the stopwatch" to "stopwatch", "start a stopwatch" to "stopwatch", "stop the stopwatch" to "stopwatch", "lap" to "stopwatch",
+            "how long has the stopwatch been running" to "stopwatch", "reset the stopwatch" to "stopwatch",
+            "what time is it in Tokyo" to "timezone", "What's the time in New York right now?" to "timezone", "time in Cluj" to "timezone",
+            "what's the time difference with London" to "timezone", "how many hours ahead is Japan" to "timezone", "what time is it in PST" to "timezone")
         val wrong = cases.filter { (t, c) -> f.category(t) != c }.map { (t, c) -> "$t → ${f.category(t)} (want $c)" }
         kotlin.test.assertEquals(emptyList(), wrong)
         for (t in listOf("what is the capital of France", "open the settings", "tell me a joke", "what time does the shop open tomorrow", "call it a day",
@@ -208,6 +223,17 @@ class FastTasksTest {
         ran.clear(); f.answer("move my 7 am alarm to 8:15", { true })
         kotlin.test.assertTrue(ran.single().contains("\"time\":\"07:00\"") && ran.single().contains("\"newTime\":\"08:15\""), ran.single())
         has(sent("move my 7 am alarm to 8 on friday"), "time" to "07:00", "newTime" to "08:00", "newDate" to "friday", "repeat" to "")
+        // Timers, the stopwatch and world time: what's sent and said.
+        has(sent("start a 5 minute timer for the pasta"), "length" to "5 minute", "label" to "pasta")
+        has(sent("set a timer for 1 hour and 30 minutes"), "length" to "1 hour and 30 minutes", "label" to "")
+        has(sent("cancel the pasta timer"), "label" to "pasta", "all" to "")
+        has(sent("stop all timers"), "all" to "true")
+        kotlin.test.assertTrue("4 min 10 s left" in f.answer("how much time is left on my timer", { true })!!.say)
+        kotlin.test.assertTrue("1:05.0" in f.answer("how long has the stopwatch been running", { true })!!.say)
+        val tz = f.answer("what time is it in Tokyo", { true })!!.say
+        kotlin.test.assertTrue("Tokyo" in tz && Regex("\\d\\d:\\d\\d").containsMatchIn(tz), tz)
+        kotlin.test.assertEquals(null, f.category("what time is it in Narnia"))
+        kotlin.test.assertEquals(null, f.category("set a timer"))
         kotlin.test.assertEquals("Mama", FastTasks.callTarget("Hey Jav, call Mama please"))
         kotlin.test.assertEquals("Ana", FastTasks.callTarget("give Ana a call"))
         kotlin.test.assertEquals(null, FastTasks.callTarget("call it a day"))
@@ -216,5 +242,25 @@ class FastTasksTest {
         kotlin.test.assertTrue(m.say.contains("2"), m.say)
         kotlin.test.assertEquals(3, m.steps.size)
         kotlin.test.assertEquals(null, f.answer("what time is it", { it != "time" }))
+    }
+}
+
+class WorldTimeTest {
+    private val t = 1_798_390_000_000L
+    @kotlin.test.Test fun places() {
+        fun z(p: String) = placeTime(p, t)?.zone
+        kotlin.test.assertEquals("Asia/Tokyo", z("Tokyo"))
+        kotlin.test.assertEquals("America/New_York", z("new york city"))
+        kotlin.test.assertEquals("America/Los_Angeles", z("PST"))
+        kotlin.test.assertEquals("Europe/Paris", z("Paris, France"))
+        kotlin.test.assertEquals("Europe/Bucharest", z("Cluj"))
+        kotlin.test.assertEquals("America/Sao_Paulo", z("São Paulo"))
+        kotlin.test.assertEquals("Asia/Kolkata", z("India"))
+        kotlin.test.assertEquals("+03:00", z("UTC+3"))
+        kotlin.test.assertEquals(null, z("Narnia"))
+        kotlin.test.assertEquals("PST", placeTime("pst", t)!!.place)
+        kotlin.test.assertEquals("New York", placeTime("new york", t)!!.place)
+        kotlin.test.assertEquals("7 hours ahead of you", PlaceTime("x", "x", "", "", 0, 420).diffText())
+        kotlin.test.assertEquals("5 hours 30 minutes behind you", PlaceTime("x", "x", "", "", 0, -330).diffText())
     }
 }

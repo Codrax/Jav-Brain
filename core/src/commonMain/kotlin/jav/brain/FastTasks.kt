@@ -76,6 +76,78 @@ class FastTasks internal constructor(private val host: Host) {
             { val f = cronFields(host.clock()); val d = "${DAYS[f[4]]}, ${f[2]} ${MONTHS[f[3] - 1]}"
               Answer("time", pick("Today is $d.", "It's $d.", "$d."), emptyList()) } },
 
+        // The time elsewhere (owner: "a timezone feature … what time it is in other places"): this Jav's time.in, offline.
+        rule("timezone", """(?:what(?:'s| is) the (?:current |local )?time|what time is it|what time it is|(?:the |current |local )?time|tell me the time)(?: right now| now)? in (.+)|what(?:'s| is) the time difference (?:between (?:here|me|us|my time) and|with|to) (.+)|(?:how (?:many hours|far|much)) (?:ahead|behind|ahead or behind) (?:is|are) (.+)|time difference (?:with|to) (.+)""") { m, _, _ ->
+            val place = m.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.trim()?.removeSuffix(" right now")?.removeSuffix(" now") ?: return@rule null
+            if (placeTime(place, host.clock()) == null) return@rule null   // unknown place: the model may know better
+            val diffAsked = !Regex("(?i)^(?:what|the|current|local|tell)").containsMatchIn(m.value) || "difference" in m.value
+            val dev = host.deviceFor("time.in", null) ?: return@rule null
+            ({
+                val (o, st) = one("timezone", PlannedAction(dev, "time.in", obj("place" to place)))
+                if (!o.ok) failed("timezone", o, st) else {
+                    val p = o.str("place"); val t = o.str("time"); val d = o.str("difference").orEmpty(); val day = o.str("day").orEmpty()
+                    val shift = when { "(tomorrow there)" in day -> ", already tomorrow there"; "(yesterday there)" in day -> ", still yesterday there"; else -> "" }
+                    Answer("timezone", if (diffAsked) "$p is $d (it's $t there$shift)."
+                        else pick("It's $t in $p$shift, $d.", "In $p it's $t$shift: $d.", "$t in $p$shift ($d)."), st)
+                }
+            })
+        },
+
+        // Timers and the stopwatch (owner: "start timer/stopwatch too"): the device talked on (the phone's clock app; the PC's own).
+        rule("timerset", """(?:set|start|create|make|put on|begin)(?: me| up)? (?:an? |the |my )?(?:new )?(?:timer|countdown)(?: for| of)? ($LEN)(?: (?:called|named|labell?ed|for) (.+))?|(?:set|start|create|make|put on|begin)(?: me)? (?:an? )?($LEN)(?:-|\s)?(?:long )?(?:timer|countdown)(?: (?:called|named|labell?ed|for) (.+))?|(?:an? )?($LEN)(?:-|\s)timer(?: (?:called|named|for) (.+))?|timer (?:for|of) ($LEN)(?: (?:called|named|for) (.+))?""") { m, _, kind ->
+            val g = m.groupValues.drop(1).chunked(2).firstOrNull { it[0].isNotEmpty() } ?: return@rule null
+            val dev = host.deviceFor("timer.settimer", kind) ?: return@rule null
+            ({
+                val label = g[1].trim().removePrefix("the ").trim()
+                val (o, st) = one("timerset", PlannedAction(dev, "timer.settimer", obj("length" to g[0].trim(), "label" to label)))
+                if (!o.ok) failed("timerset", o, st)
+                else Answer("timerset", (if (label.isNotEmpty()) pick("A ${o.str("length")} timer for $label, started.", "Timer for $label: ${o.str("length")}.")
+                    else pick("Timer set for ${o.str("length")}.", "${o.str("length")} timer started.", "Done, ${o.str("length")} from now.")), st)
+            })
+        },
+        rule("timerview", """how (?:much time|long) is (?:left|remaining)(?: on (?:my |the )?(?:.+ )?timers?)?|(?:check|show|list)(?: me)?(?: my| the| all(?: my)?)? timers?|(?:what|which) timers? (?:do i have|have i got|are (?:running|on|set|there))|(?:what|how)(?:'s| is| are) (?:my |the )?timers?(?: doing| at)?|(?:my |the )?timers?(?: status)?|time left(?: on (?:my |the )?timers?)?""") { _, _, kind ->
+            val dev = host.deviceFor("timer.viewtimers", kind) ?: return@rule null
+            ({
+                val (o, st) = one("timerview", PlannedAction(dev, "timer.viewtimers", JsonObject(emptyMap())))
+                val list = o.list("timers").filter { it.str("left") != "done" }
+                when {
+                    !o.ok -> failed("timerview", o, st)
+                    list.isEmpty() -> Answer("timerview", pick("No timers running.", "There's no timer running."), st)
+                    list.size == 1 -> list[0].let { t -> Answer("timerview", (t.str("label")?.let { "$it: " } ?: "") + "${t.str("left")} left (it ends at ${t.str("endsAt")}).", st) }
+                    else -> Answer("timerview", "Your timers:\n" + list.joinToString("\n") { t -> "• " + (t.str("label")?.let { "$it: " } ?: "") + "${t.str("left")} left (ends ${t.str("endsAt")})" }, st)
+                }
+            })
+        },
+        rule("timerstop", """(?:stop|cancel|end|turn off|switch off|dismiss|silence|delete|remove|kill)(?: (all))?(?: of)?(?: my| the| that| this)?(?: (.+?))? (?:timers?|countdowns?)|(?:stop|cancel|end|dismiss) (?:the |my )?(?:timer|countdown) (?:called|named|for) (.+)""") { m, _, kind ->
+            val v = m.groupValues
+            val label = (v[2].ifEmpty { v[3] }).trim().takeUnless { Regex("(?i)^(?:running|ringing|current|last|next|active)$").matches(it) }.orEmpty()
+            if (label.split(' ').size > 3) return@rule null
+            val dev = host.deviceFor("timer.stoptimer", kind) ?: return@rule null
+            ({
+                val (o, st) = one("timerstop", PlannedAction(dev, "timer.stoptimer", obj("label" to label, "all" to if (v[1].isNotEmpty()) "true" else "")))
+                when {
+                    !o.ok -> failed("timerstop", o, st)
+                    o.list("stillRunning").isNotEmpty() -> Answer("timerstop", "Android doesn't let me cancel a running timer, so the clock app's timers are open on your phone: cancel it there.", st)
+                    else -> Answer("timerstop", pick("Timer stopped.", "Stopped.", "Done, the timer's off."), st)
+                }
+            })
+        },
+        rule("stopwatch", """(?:start|begin|run|start up)(?: a| the| my)?(?: new)? stopwatch|start timing(?: me| this)?|time (?:me|this)(?: now)?""") { _, _, kind ->
+            stopwatch("stopwatch.start", kind) { o -> pick("Stopwatch started.", "Started.", "Timing now.") } },
+        rule("stopwatch", """(?:stop|pause|end|halt|freeze)(?: the| my)? stopwatch|stop timing""") { _, _, kind ->
+            stopwatch("stopwatch.stop", kind) { o -> pick("Stopped at ${o.str("time")}.", "${o.str("time")}.", "The stopwatch says ${o.str("time")}.") } },
+        rule("stopwatch", """(?:resume|continue|unpause)(?: the| my)? stopwatch""") { _, _, kind ->
+            stopwatch("stopwatch.resume", kind) { o -> "Going on from ${o.str("time")}." } },
+        rule("stopwatch", """(?:reset|clear|zero)(?: the| my)? stopwatch""") { _, _, kind ->
+            stopwatch("stopwatch.reset", kind) { _ -> pick("Stopwatch reset.", "Back to zero.") } },
+        rule("stopwatch", """(?:take|record|mark|add)(?: a)? lap|lap(?: time)?""") { _, _, kind ->
+            stopwatch("stopwatch.lap", kind) { o -> "Lap ${o.count("laps")}: ${o.str("lap")}." } },
+        rule("stopwatch", """how long (?:has|is) (?:the |my )?stopwatch(?: been)?(?: running| going| on)?(?: for)?|(?:check|read)(?: me)?(?: the| my)? stopwatch|what(?:'s| is| does)(?: the| my)? stopwatch(?: at| say| show)?|(?:the |my )?stopwatch(?: time| status)?|how long has it been(?: running)?""") { _, _, kind ->
+            stopwatch("stopwatch.status", kind) { o ->
+                val laps = o.count("laps").takeIf { it > 0 }?.let { ", $it lap" + if (it == 1) "" else "s" }.orEmpty()
+                if (o.str("running") == "true") pick("${o.str("time")} so far$laps.", "It's at ${o.str("time")}$laps.") else "The stopwatch is stopped at ${o.str("time")}$laps."
+            } },
+
         // Alarms on the phone (owner: fast tasks for alarms; "tell me in how many hours it will ring"): Jav-DCM's alarm.*.
         rule("alarmview", """(?:what|which)(?: are)?(?: my)?(?: upcoming| next| current)? alarms?(?: (?:do i have|have i got|are (?:set|on|there)|is set|i have|i've got))?(?: set)?(?: for (?:tomorrow|today|tonight|the morning))?|(?:show|list|check|tell me|read)(?: me)?(?: my| the| all(?: my)?)?(?: upcoming| next| current)? alarms?|when(?:'s| is| does| will)? (?:my |the )?(?:next )?alarm(?: (?:ring|go off|set for|for))?|what time(?: is| does) my (?:next )?alarm(?: set for| ring| go off)?|(?:do i have|have i got|is there|are there) (?:an? |any )?(?:upcoming )?alarms?(?: set)?(?: for (?:tomorrow|today|tonight|the morning))?|(?:my )?(?:upcoming |next )alarms?|my alarms|is my alarm (?:set|on)""") { _, _, kind ->
             val dev = host.deviceFor("alarm.viewalarms", kind ?: "phone") ?: return@rule null
@@ -565,6 +637,14 @@ class FastTasks internal constructor(private val host: Host) {
         return if (!o.ok) failed("sendsms", o, s) else Answer("sendsms", pick("Texted $to.", "Sent your text to $to.", "Done, $to has it."), s)
     }
 
+    private fun stopwatch(action: String, kind: String?, say: (ActionOutcome) -> String): (suspend () -> Answer?)? {
+        val dev = host.deviceFor(action, kind) ?: return null
+        return {
+            val (o, s) = one("stopwatch", PlannedAction(dev, action, JsonObject(emptyMap())))
+            if (!o.ok) failed("stopwatch", o, s) else Answer("stopwatch", say(o), s)
+        }
+    }
+
     private fun simple(cat: String, action: String, kind: String?, says: List<String>): (suspend () -> Answer?)? {
         val dev = host.deviceFor(action, kind) ?: return null
         return {
@@ -595,6 +675,7 @@ class FastTasks internal constructor(private val host: Host) {
     private fun who(s: String?) = s.orEmpty().substringBefore(" <").substringBefore(" (").trim().trim('"').ifBlank { s.orEmpty() }
     private fun obj(vararg p: Pair<String, String>) = buildJsonObject { p.forEach { (k, v) -> put(k, v) } }
     private fun ActionOutcome.str(k: String) = (data?.get(k) as? JsonPrimitive)?.contentOrNull
+    private fun ActionOutcome.count(k: String) = (data?.get(k) as? JsonArray)?.size ?: 0
     private fun ActionOutcome.list(k: String) = (data?.get(k) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
     private fun JsonObject.str(k: String) = (get(k) as? JsonPrimitive)?.contentOrNull
 
@@ -627,12 +708,19 @@ class FastTasks internal constructor(private val host: Host) {
             Category("music", "Music (next, previous, play / pause)", listOf("Next song", "Pause", "Play", "Previous track")),
             Category("openapp", "Open app", listOf("Open Firefox", "Launch Spotify")),
             Category("screenshot", "Screenshot", listOf("Take a screenshot")),
+            Category("timezone", "Time in other places", listOf("What time is it in Tokyo?", "What's the time difference with New York?")),
+            Category("timerset", "Set timer", listOf("Set a timer for 10 minutes", "Start a 5 minute timer for the pasta")),
+            Category("timerview", "See timers", listOf("How much time is left on my timer?")),
+            Category("timerstop", "Stop timer", listOf("Stop the timer", "Cancel the pasta timer")),
+            Category("stopwatch", "Stopwatch", listOf("Start the stopwatch", "Lap", "How long has the stopwatch been running?", "Stop the stopwatch")),
             Category("alarmview", "See alarms", listOf("What alarms do I have?", "When is my next alarm?")),
             Category("alarmset", "Set alarm", listOf("Set an alarm for 7:30", "Wake me up at 6 am on weekdays", "Set an alarm in 20 minutes")),
             Category("alarmedit", "Change alarm", listOf("Move my 7 am alarm to 8")),
             Category("alarmdelete", "Delete alarm", listOf("Delete the 7:30 alarm", "Cancel my alarm")),
         )
 
+        /** A timer's length: "10 minutes", "1 hour and 30 minutes", "1h30m", "half an hour", "an hour", "90 seconds". */
+        private const val LEN = """(?:half an hour|an hour|a minute|(?:\d+(?:\.\d+)?|an?|one|half an?)\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?:(?:\s*,?\s*(?:and\s+)?)\d+\s*(?:minutes?|mins?|m|seconds?|secs?|s))*)"""
         // Alarm phrasings' pieces (alarmSpec): a time ("7", "7:30", "7 30", "7 am", "noon").
         private const val A_TIME = """(noon|midday|midnight|\d{1,2}(?:[:.\s]\d{2})?(?:\s*[ap]\s?\.?\s?m\.?)?)"""
         private const val WD = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"

@@ -121,7 +121,7 @@ class Supervisor(
     /** This brain itself, as a device: "Jav, reset" / "start over" / "forget this conversation" → conversation.reset. */
     private val self get() = DeviceInfo(SELF, "this Jav", "self", true,
         listOf("conversation", "math", "units", "random", "time") + (if (appActions.isEmpty()) emptyList() else listOf("app")) + (if (webOn) listOf("web", "weather", "exchange", "places") else emptyList()),
-        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.wait", "time.wait_until", "jobs.list") + (if (network() != null) listOf("notifications.check") else emptyList()) + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert", "places.search", "places.info", "osm.add") else emptyList()) +
+        listOf("conversation.reset", "devices.capabilities", "clipboard.share", "math.calc", "units.convert", "random.generate", "time.in", "time.wait", "time.wait_until", "jobs.list") + (if (network() != null) listOf("notifications.check") else emptyList()) + (if (webOn) listOf("web.search", "web.read", "weather.get", "exchange.convert", "places.search", "places.info", "osm.add") else emptyList()) +
             (if (llm.canSee) listOf("screen.look", "picture.look") else emptyList()) + (if (localKnowledge != null) listOf("knowledge.remember", "knowledge.forget") else emptyList()) + appActions.keys)
     /** Memory and personality on this device (owner: no proxy set → still remember, locally). Javy's Customize edits it. */
     val localKnowledge: WritableKnowledge? get() = knowledge as? WritableKnowledge
@@ -1638,6 +1638,15 @@ class Supervisor(
             }
             if (a.action == "clipboard.share") return shareClipboard(a.args)
             if (a.action == "random.generate") return generate(a.args)
+            if (a.action == "time.in") {
+                val place = (a.args["place"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                val t = placeTime(place, clock()) ?: return ActionOutcome(self.name, a.action, false, error = "I don't know the time zone of \"$place\": name a city or country")
+                return ActionOutcome(self.name, a.action, true, buildJsonObject {
+                    put("place", kotlinx.serialization.json.JsonPrimitive(t.place)); put("time", kotlinx.serialization.json.JsonPrimitive(t.time))
+                    put("day", kotlinx.serialization.json.JsonPrimitive(t.day + when (t.dayShift) { 1 -> " (tomorrow there)"; -1 -> " (yesterday there)"; else -> "" }))
+                    put("difference", kotlinx.serialization.json.JsonPrimitive(t.diffText())); put("zone", kotlinx.serialization.json.JsonPrimitive(t.zone))
+                })
+            }
             if (a.action == "time.wait") return waitFor(a.args)
             if (a.action == "time.wait_until") return waitUntil(a.args)
             if (a.action == "devices.capabilities") return ActionOutcome(self.name, a.action, true, buildJsonObject {

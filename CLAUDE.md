@@ -511,3 +511,8 @@ adb forward tcp:17740 tcp:7740   # then the phone's API is on localhost:17740
   with a later day = the morning. Args `date` / `repeat` (createalarm), `newDate` / `repeat` (editalarm).
 - Why the PC's first alarm try failed (2026-12-28): its installed brain predated the alarm argument keys, so the grammar let the
   model send `{}`. An action with arguments belongs in `ActionHints.stringArgs`.
+- **Timers, stopwatch, world clock** (owner, 2026-12-28): fast tasks timerset / timerview / timerstop / stopwatch on the device
+  talked on (Jav-DCM `timer.*`, `stopwatch.*`), and `time.in {place}` on "this Jav" (owner: "a timezone feature, separate of the
+  clock app"): `placeTime` (WorldTime.kt, jvmShared WorldTimeJvm.kt): every city in the tz database, a table of countries, US
+  states, big cities and abbreviations (PST, CET, UTC+3), offline; fast task "timezone" ("what time is it in Tokyo", "the time
+  difference with London"), an unknown place goes to the model. WorldTimeTest.
